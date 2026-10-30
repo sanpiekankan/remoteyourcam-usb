@@ -50,6 +50,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
             libraryChooseFolder;
     private GridView libraryGrid;
     private MediaLibraryAdapter libraryAdapter;
+    private TextView newPhotoChip, libraryLiveIndicator;
+    private int newPhotoCount;
     private final List<CameraMediaEntry> libraryEntries = new ArrayList<>();
     private final List<CameraAlbumItem> libraryItems = new ArrayList<>();
     private final Set<String> selectedAlbumIds = new LinkedHashSet<>();
@@ -79,6 +81,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         super.onCreate(state);
         Object retained = getLastNonConfigurationInstance();
         controller = retained instanceof CameraController ? (CameraController) retained : new CameraController(this);
+        controller.setNewMediaListener(this::onLiveMediaAdded);
         grid = getPreferences(MODE_PRIVATE).getBoolean("grid", false);
         String storedFolder = getPreferences(MODE_PRIVATE).getString("download_tree_uri", null);
         if (storedFolder != null) downloadFolderUri = Uri.parse(storedFolder);
@@ -224,7 +227,18 @@ public final class MainActivity extends Activity implements CameraController.Obs
         TextView title = text("相机照片库", 20, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        libraryLiveIndicator = text("● 直播中", 11, ACCENT);
+        libraryLiveIndicator.setPadding(dp(8), 0, dp(6), 0);
+        libraryLiveIndicator.setVisibility(View.GONE);
+        header.addView(libraryLiveIndicator);
         libraryRefresh = button("刷新", false, v -> refreshLibrary());
+        libraryRefresh.setOnLongClickListener(v -> {
+            new AlertDialog.Builder(this).setTitle("重新扫描相机")
+                    .setMessage("将忽略缓存，重新读取全部照片元数据（较慢）。一般无需使用。")
+                    .setPositiveButton("重新扫描", (dialog, which) -> rescanLibrary())
+                    .setNegativeButton("取消", null).show();
+            return true;
+        });
         libraryClose = button("关闭", false, v -> closeLibrary());
         header.addView(libraryRefresh);
         header.addView(libraryClose);
@@ -269,11 +283,29 @@ public final class MainActivity extends Activity implements CameraController.Obs
             @Override public void onScrollStateChanged(AbsListView view, int scrollState) { }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
                 prefetchVisibleThumbnails(firstVisibleItem, visibleItemCount);
+                if (firstVisibleItem <= 1) clearNewPhotoBadge();
             }
         });
+        FrameLayout gridFrame = new FrameLayout(this);
+        gridFrame.addView(libraryGrid, new FrameLayout.LayoutParams(-1, -1));
+        newPhotoChip = new TextView(this);
+        newPhotoChip.setText("");
+        newPhotoChip.setTextColor(0xFF0D1117);
+        newPhotoChip.setTextSize(12);
+        newPhotoChip.setTypeface(Typeface.DEFAULT_BOLD);
+        newPhotoChip.setPadding(dp(14), dp(8), dp(14), dp(8));
+        newPhotoChip.setBackground(rounded(ACCENT, 20));
+        newPhotoChip.setVisibility(View.GONE);
+        newPhotoChip.setOnClickListener(v -> {
+            libraryGrid.setSelection(0);
+            clearNewPhotoBadge();
+        });
+        FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        chipParams.topMargin = dp(8);
+        gridFrame.addView(newPhotoChip, chipParams);
         LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(-1, 0, 1);
         gridParams.topMargin = dp(10);
-        overlay.addView(libraryGrid, gridParams);
+        overlay.addView(gridFrame, gridParams);
 
         libraryFolder = text(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri), 11, MUTED);
         overlay.addView(libraryFolder, spaced(-1, -2, 10));
@@ -690,39 +722,60 @@ public final class MainActivity extends Activity implements CameraController.Obs
             return;
         }
         libraryOverlay.setVisibility(View.VISIBLE);
-        if (libraryEntries.isEmpty()) refreshLibrary();
-        else {
+        clearNewPhotoBadge();
+        if (libraryEntries.isEmpty()) {
+            refreshLibrary();          // 完成后才会开启直播轮询，避免与首次扫描重复发布
+        } else {
             updateLibraryButtons();
             prefetchVisibleThumbnails(libraryGrid.getFirstVisiblePosition(), libraryGrid.getChildCount());
+            controller.setLiveFeed(true);
         }
     }
 
     private void closeLibrary() {
         libraryOverlay.setVisibility(View.GONE);
+        controller.setLiveFeed(false);
     }
 
     private void refreshLibrary() {
+        loadLibrary(false);
+    }
+
+    /** 长按「刷新」可用：忽略缓存重扫全部元数据。 */
+    private void rescanLibrary() {
+        loadLibrary(true);
+    }
+
+    private void loadLibrary(boolean forceFull) {
         if (!controller.connected()) {
             libraryStatus.setText("请先连接相机");
             return;
         }
-        libraryStatus.setText("正在从相机读取照片元数据…");
-        libraryEntries.clear();
-        libraryItems.clear();
-        selectedAlbumIds.clear();
-        pendingThumbnailHandles.clear();
-        failedThumbnailHandles.clear();
-        libraryAdapter.replace(Collections.emptyList());
-        updateLibrarySelectionUi();
+        // 已有缓存时走增量同步：保留当前列表，只读取相机里新增的对象。
+        boolean incremental = !forceFull && controller.hasMediaCache() && !libraryEntries.isEmpty();
+        if (!incremental) {
+            libraryStatus.setText(forceFull ? "正在重新扫描相机照片…" : "正在从相机读取照片元数据…");
+            libraryEntries.clear();
+            libraryItems.clear();
+            selectedAlbumIds.clear();
+            pendingThumbnailHandles.clear();
+            failedThumbnailHandles.clear();
+            libraryAdapter.replace(Collections.emptyList());
+            updateLibrarySelectionUi();
+        } else {
+            libraryStatus.setText("正在同步相机新照片…");
+        }
 
         controller.loadMediaLibrary(new CameraController.MediaLibraryCallback() {
             @Override public void onStarted() {
                 libraryRefresh.setEnabled(false);
-                libraryStatus.setText("正在从相机读取照片元数据…");
+                libraryStatus.setText(incremental ? "正在同步相机新照片…" : "正在从相机读取照片元数据…");
             }
 
             @Override public void onProgress(int loaded, int total) {
-                libraryStatus.setText(total <= 0 ? "相机中没有可识别的图片" : "已读取元数据 " + loaded + " / " + total + " · 网格实时填充中");
+                libraryStatus.setText(total <= 0 ? "相机中没有可识别的图片"
+                        : incremental ? "同步新照片 " + loaded + " / " + total
+                        : "已读取元数据 " + loaded + " / " + total + " · 网格实时填充中");
             }
 
             @Override public void onBatch(List<CameraMediaEntry> entries) {
@@ -733,6 +786,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 libraryRefresh.setEnabled(true);
                 applyLibrarySnapshot(entries, true);
                 updateLibraryButtons();
+                if (libraryOverlay.getVisibility() == View.VISIBLE) controller.setLiveFeed(true);
             }
 
             @Override public void onError(String error) {
@@ -740,12 +794,18 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 libraryStatus.setText(error);
                 Toast.makeText(getApplicationContext(), error, Toast.LENGTH_LONG).show();
                 updateLibraryButtons();
+                if (libraryOverlay.getVisibility() == View.VISIBLE) controller.setLiveFeed(true);
             }
-        });
+        }, forceFull);
     }
 
     /** Merge JPEG+RAW pairs off the UI thread, then swap the grid contents atomically. */
     private void applyLibrarySnapshot(List<CameraMediaEntry> entries, boolean finalBatch) {
+        applyLibrarySnapshot(entries, finalBatch, -1);
+    }
+
+    /** @param focusHandle when >= 0 this is a live-feed insert: warm its thumbnail and scroll nicely. */
+    private void applyLibrarySnapshot(List<CameraMediaEntry> entries, boolean finalBatch, int focusHandle) {
         final int token = ++libraryMergeToken;
         final List<CameraMediaEntry> snapshot = new ArrayList<>(entries);
         exports.execute(() -> {
@@ -758,13 +818,22 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 libraryItems.addAll(merged);
                 libraryAdapter.replace(libraryItems);
                 if (activeDownloadTask == null) {
-                    libraryStatus.setText(libraryItems.isEmpty()
+                    if (focusHandle >= 0) libraryStatus.setText("新照片已加入 · 共 " + libraryItems.size() + " 组 / "
+                            + libraryEntries.size() + " 个文件");
+                    else libraryStatus.setText(libraryItems.isEmpty()
                             ? (finalBatch ? "未发现可浏览的 JPEG / RAW" : "正在从相机读取照片元数据…")
                             : finalBatch
                             ? "共 " + libraryItems.size() + " 组 / " + libraryEntries.size() + " 个文件 · 点击查看大图，长按下载原图"
                             : "已加载 " + libraryItems.size() + " 组，持续读取中…");
                 }
                 prefetchVisibleThumbnails(libraryGrid.getFirstVisiblePosition(), libraryGrid.getChildCount());
+                if (focusHandle >= 0) {
+                    for (CameraAlbumItem item : libraryItems) {
+                        for (CameraMediaEntry asset : item.assets) {
+                            if (asset.handle == focusHandle) { requestThumbnailForItem(item); break; }
+                        }
+                    }
+                }
                 updateLibrarySelectionUi();
                 if (viewerOverlay != null && viewerOverlay.getVisibility() == View.VISIBLE) updateViewerChrome();
             });
@@ -796,6 +865,43 @@ public final class MainActivity extends Activity implements CameraController.Obs
         });
     }
 
+    /** 图片直播：相机一拍完，新照片立刻插到网格最前面。 */
+    private void onLiveMediaAdded(CameraMediaEntry entry) {
+        if (entry == null) return;
+        for (CameraMediaEntry existing : libraryEntries) {
+            if (existing.handle == entry.handle) return;   // 已在初始扫描里，不重复插入
+        }
+        controller.applyCapturedThumbnail(entry);          // 用拍摄回调带回的位图做即时缩略图
+        libraryEntries.add(entry);
+        applyLibrarySnapshot(libraryEntries, false, entry.handle);
+
+        boolean atTop = libraryOverlay.getVisibility() == View.VISIBLE && libraryGrid.getFirstVisiblePosition() <= 1;
+        if (atTop) {
+            libraryGrid.setSelection(0);
+            newPhotoCount = 0;
+        } else {
+            newPhotoCount++;
+        }
+        updateNewPhotoBadge();
+    }
+
+    private void updateNewPhotoBadge() {
+        boolean show = newPhotoCount > 0 && libraryOverlay.getVisibility() == View.VISIBLE;
+        if (newPhotoChip != null) {
+            newPhotoChip.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) newPhotoChip.setText(newPhotoCount + " 张新照片 · 点击查看");
+        }
+        if (libraryButton != null) {
+            libraryButton.setText(newPhotoCount > 0 ? "照片库 ● " + newPhotoCount : "照片库");
+        }
+    }
+
+    private void clearNewPhotoBadge() {
+        if (newPhotoCount == 0) return;
+        newPhotoCount = 0;
+        updateNewPhotoBadge();
+    }
+
     private void prefetchVisibleThumbnails(int firstVisibleItem, int visibleItemCount) {
         int end = Math.min(libraryAdapter.getCount(), firstVisibleItem + Math.max(visibleItemCount, 0) + 12);
         for (int position = Math.max(0, firstVisibleItem); position < end; position++)
@@ -820,6 +926,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (libraryClear != null) libraryClear.setEnabled(!selectedAlbumIds.isEmpty());
         if (libraryDownloadSelected != null) libraryDownloadSelected.setEnabled(connected && !selectedAlbumIds.isEmpty());
         if (libraryChooseFolder != null) libraryChooseFolder.setEnabled(visible);
+        if (libraryLiveIndicator != null) libraryLiveIndicator.setVisibility(connected ? View.VISIBLE : View.GONE);
         if (libraryFolder != null) libraryFolder.setText(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri));
         updateViewerButtons();
     }
@@ -1021,10 +1128,17 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (libraryOverlay != null && libraryOverlay.getVisibility() == View.VISIBLE) { closeLibrary(); return; }
         super.onBackPressed();
     }
-    @Override protected void onResume() { super.onResume(); resumed = true; controller.setForeground(true); controller.observe(this); }
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        controller.setForeground(true);
+        controller.observe(this);
+        if (libraryOverlay != null && libraryOverlay.getVisibility() == View.VISIBLE) controller.setLiveFeed(true);
+    }
 
     @Override protected void onPause() {
         resumed = false;
+        controller.setLiveFeed(false);
         if (!isChangingConfigurations()) controller.setForeground(false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         super.onPause();
