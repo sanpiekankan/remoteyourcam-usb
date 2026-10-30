@@ -130,7 +130,7 @@ final class CameraController implements Camera.CameraListener {
     String message = "连接相机，开始创作";
     Bitmap frame;
     Bitmap lastPhoto;
-    String lastFilename = "RemoteCam-preview.jpg";
+    String lastFilename = "LSMORE-preview.jpg";
     boolean bulb;
     boolean capturePending;
     boolean focusPending;
@@ -1094,7 +1094,7 @@ final class CameraController implements Camera.CameraListener {
         capturePending = false;
         main.removeCallbacks(captureTimeout);
         lastPhoto = bitmap != null ? bitmap : thumbnail;
-        lastFilename = filename == null ? "RemoteCam-preview.jpg" : filename;
+        lastFilename = filename == null ? "LSMORE-preview.jpg" : filename;
         capturedHandle = handle;
         shotCount++;
         message = lastPhoto == null ? "照片已拍摄，无法解码预览" : "照片已就绪 · " + lastFilename;

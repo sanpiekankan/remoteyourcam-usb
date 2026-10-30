@@ -3,11 +3,13 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
     <application android:label="@string/app_name" android:icon="@drawable/ic_camera"
         android:theme="@style/Theme.RemoteCam" android:allowBackup="false" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+        <activity android:name=".SplashActivity" android:exported="true" android:launchMode="standard">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter><action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" /></intent-filter>
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/camera_devices" />
         </activity>

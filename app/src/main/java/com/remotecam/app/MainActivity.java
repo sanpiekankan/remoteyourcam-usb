@@ -34,8 +34,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private CameraController controller;
     private PreviewView preview;
-    private TextView connectionState, deviceName, message, photoInfo, metadata;
-    private Button connect, live, shutter, focus, review, gridButton, near, far, libraryButton;
+    private TextView connectionState, deviceName, message, metadata, review;
+    private Button connect, live, shutter, focus, libraryButton;
     private final Map<Integer, Button> properties = new LinkedHashMap<>();
     private boolean reviewing;
     private boolean grid;
@@ -93,7 +93,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private void buildWorkspace() {
         LinearLayout workspaceRoot = column();
         workspaceRoot.setBackgroundColor(BG);
-        workspaceRoot.setPadding(dp(20), dp(12), dp(20), dp(12));
+        workspaceRoot.setPadding(dp(14), dp(10), dp(14), dp(10));
         workspaceRoot.setOnApplyWindowInsetsListener((view, insets) -> {
             int left, top, right, bottom;
             if (Build.VERSION.SDK_INT >= 30) {
@@ -103,106 +103,120 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
                 right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
             }
-            view.setPadding(left + dp(20), top + dp(12), right + dp(20), bottom + dp(12));
+            view.setPadding(left + dp(14), top + dp(10), right + dp(14), bottom + dp(10));
             return insets;
         });
 
-        LinearLayout header = row();
-        TextView brand = text("REMOTE / CAM", 23, TEXT);
+        // 顶部细栏：品牌居左，连接状态 + 连接按钮居右上
+        LinearLayout topBar = row();
+        TextView brand = text("LSMORE", 18, TEXT);
         brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        header.addView(brand, new LinearLayout.LayoutParams(0, dp(54), 1));
-        header.addView(button("连接指南", false, v -> showGuide()));
-        workspaceRoot.addView(header);
+        brand.setLetterSpacing(0.16f);
+        topBar.addView(brand, new LinearLayout.LayoutParams(0, dp(40), 1));
+        connectionState = text("● 未连接", 11, ACCENT);
+        connectionState.setPadding(dp(8), 0, dp(2), 0);
+        topBar.addView(connectionState);
+        connect = smallButton("连接相机", v -> chooseDevice());
+        LinearLayout.LayoutParams connectParams = new LinearLayout.LayoutParams(-2, dp(38));
+        connectParams.setMarginStart(dp(4));
+        topBar.addView(connect, connectParams);
+        workspaceRoot.addView(topBar);
 
-        boolean wide = getResources().getConfiguration().screenWidthDp >= 720;
-        LinearLayout workspace = wide ? row() : column();
-        LinearLayout viewer = column();
-        LinearLayout viewerHeader = row();
-        TextView label = text("拍摄工作台", 16, TEXT);
-        viewerHeader.addView(label, new LinearLayout.LayoutParams(0, dp(48), 1));
-        gridButton = button(grid ? "网格 开" : "网格 关", false, v -> {
-            grid = !grid;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", grid).apply();
-            preview.setGrid(grid);
-            gridButton.setText(grid ? "网格 开" : "网格 关");
-        });
-        viewerHeader.addView(gridButton);
-        viewer.addView(viewerHeader);
-
+        // 预览区占满剩余空间；状态信息以悬浮 chip 叠加
+        FrameLayout previewFrame = new FrameLayout(this);
         preview = new PreviewView(this);
         preview.setGrid(grid);
         preview.setFocusListener(controller::focusAt);
         preview.setBackground(rounded(0xFF080C11, 18));
         preview.setClipToOutline(true);
-        int previewHeight = dp(Math.max(210, (getResources().getConfiguration().screenWidthDp - 40) * 2 / 3));
-        viewer.addView(preview, wide ? new LinearLayout.LayoutParams(-1, 0, 1) : new LinearLayout.LayoutParams(-1, previewHeight));
-        metadata = text("USB PTP · 远程控制", 12, MUTED);
-        viewer.addView(metadata, new LinearLayout.LayoutParams(-1, dp(40)));
+        previewFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
 
-        LinearLayout photoRow = row();
-        photoInfo = text("拍摄后的 JPEG 可在这里查看", 12, MUTED);
-        photoRow.addView(photoInfo, new LinearLayout.LayoutParams(0, -2, 1));
-        review = button("查看照片", false, v -> {
+        // 设备名与提示信息叠在预览左上角，不再占用独立行
+        LinearLayout deviceChip = new LinearLayout(this);
+        deviceChip.setOrientation(LinearLayout.VERTICAL);
+        deviceChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        deviceChip.setBackground(rounded(0x99000000, 12));
+        deviceName = text("连接你的相机", 12, TEXT);
+        deviceName.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        message = text("", 11, MUTED);
+        deviceChip.addView(deviceName);
+        deviceChip.addView(message);
+        FrameLayout.LayoutParams deviceParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        deviceParams.setMargins(dp(10), dp(10), dp(10), 0);
+        previewFrame.addView(deviceChip, deviceParams);
+
+        review = overlayChip("尚无新拍摄");
+        review.setOnClickListener(v -> {
+            if (controller.lastPhoto == null) return;
             reviewing = !reviewing;
             preview.setReview(reviewing);
             onStateChanged();
         });
-        photoRow.addView(review);
-        photoRow.addView(button("导出预览", false, v -> exportPreview()));
-        libraryButton = button("照片库", false, v -> openLibrary());
-        photoRow.addView(libraryButton);
-        viewer.addView(photoRow);
+        FrameLayout.LayoutParams reviewParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+        reviewParams.setMargins(dp(10), dp(10), dp(10), 0);
+        previewFrame.addView(review, reviewParams);
 
-        LinearLayout controls = column();
-        controls.setPadding(dp(16), dp(16), dp(16), dp(16));
-        controls.setBackground(rounded(PANEL, 18));
-        connectionState = text("● 未连接", 12, ACCENT);
-        deviceName = text("连接你的相机", 21, TEXT);
-        deviceName.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        controls.addView(connectionState);
-        controls.addView(deviceName);
-        message = text("", 13, MUTED);
-        controls.addView(message, spaced(-1, -2, 10));
-        connect = button("连接相机", true, v -> chooseDevice());
-        controls.addView(connect, spaced(-1, dp(52), 12));
-        controls.addView(text("曝光控制", 15, TEXT), spaced(-1, -2, 24));
-        addPropertyRow(controls, Camera.Property.ShutterSpeed, "快门", Camera.Property.ApertureValue, "光圈");
-        addPropertyRow(controls, Camera.Property.IsoSpeed, "ISO", Camera.Property.Whitebalance, "白平衡");
-        addPropertyRow(controls, Camera.Property.ExposureCompensation, "曝光补偿", Camera.Property.ColorTemperature, "色温");
-        controls.addView(text("可调参数由机身模式和相机能力决定", 11, MUTED), spaced(-1, -2, 8));
+        metadata = overlayChip("USB PTP · 远程控制");
+        metadata.setTextSize(10);
+        FrameLayout.LayoutParams metadataParams = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+        metadataParams.setMargins(dp(10), 0, dp(10), dp(10));
+        previewFrame.addView(metadata, metadataParams);
 
-        LinearLayout liveRow = row();
-        live = button("开启实时取景", false, v -> { reviewing = false; preview.setReview(false); controller.toggleLive(); });
-        focus = button("自动对焦", false, v -> controller.focus());
-        liveRow.addView(live, new LinearLayout.LayoutParams(0, dp(52), 1));
-        liveRow.addView(focus, new LinearLayout.LayoutParams(0, dp(52), 1));
-        controls.addView(liveRow, spaced(-1, -2, 20));
+        workspaceRoot.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout lensRow = row();
-        near = button("焦点 −", false, v -> driveLens(Camera.DriveLens.Near));
-        far = button("焦点 +", false, v -> driveLens(Camera.DriveLens.Far));
-        lensRow.addView(near, new LinearLayout.LayoutParams(0, dp(48), 1));
-        lensRow.addView(far, new LinearLayout.LayoutParams(0, dp(48), 1));
-        controls.addView(lensRow);
+        // 底部控制坞
+        LinearLayout dock = column();
+        dock.setBackground(rounded(PANEL, 20));
+        dock.setPadding(dp(14), dp(10), dp(14), dp(10));
 
-        shutter = button("◎  拍摄", true, v -> {
+        // 曝光参数：横向滑动 chip，不再占用整屏宫格
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = row();
+        chipRow.setGravity(Gravity.START);
+        addPropertyChip(chipRow, Camera.Property.ShutterSpeed, "快门");
+        addPropertyChip(chipRow, Camera.Property.ApertureValue, "光圈");
+        addPropertyChip(chipRow, Camera.Property.IsoSpeed, "ISO");
+        addPropertyChip(chipRow, Camera.Property.Whitebalance, "白平衡");
+        addPropertyChip(chipRow, Camera.Property.ExposureCompensation, "曝光补偿");
+        addPropertyChip(chipRow, Camera.Property.ColorTemperature, "色温");
+        chipScroll.addView(chipRow);
+        dock.addView(chipScroll, spaced(-1, -2, 10));
+
+        // 主操作行：照片库 / 实时取景 / 大圆快门 / 对焦 / 更多
+        LinearLayout controlRow = row();
+        controlRow.setGravity(Gravity.CENTER_VERTICAL);
+        libraryButton = smallButton("照片库", v -> openLibrary());
+        live = smallButton("实时取景", v -> { reviewing = false; preview.setReview(false); controller.toggleLive(); });
+        focus = smallButton("对焦", v -> controller.focus());
+        Button more = smallButton("更多", v -> showMoreMenu());
+        controlRow.addView(libraryButton, new LinearLayout.LayoutParams(0, dp(52), 1));
+        controlRow.addView(live, new LinearLayout.LayoutParams(0, dp(52), 1));
+
+        shutter = new Button(this);
+        shutter.setText("拍摄");
+        shutter.setTextSize(14);
+        shutter.setAllCaps(false);
+        shutter.setTextColor(BG);
+        GradientDrawable shutterBg = new GradientDrawable();
+        shutterBg.setShape(GradientDrawable.OVAL);
+        shutterBg.setColor(ACCENT);
+        shutterBg.setStroke(dp(3), 0x66FFFFFF);
+        shutter.setBackground(shutterBg);
+        shutter.setContentDescription("拍摄");
+        shutter.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
             controller.capture();
         });
-        controls.addView(shutter, spaced(-1, dp(72), 16));
-        controls.addView(text("照片库以网格实时加载，点击查看大图、长按下载原图，JPEG+RAW 自动配对", 11, MUTED), spaced(-1, -2, 12));
+        LinearLayout.LayoutParams shutterParams = new LinearLayout.LayoutParams(dp(76), dp(76));
+        shutterParams.setMargins(dp(10), 0, dp(10), 0);
+        controlRow.addView(shutter, shutterParams);
 
-        if (wide) {
-            LinearLayout.LayoutParams viewerParams = new LinearLayout.LayoutParams(0, -1, 1);
-            viewerParams.setMarginEnd(dp(20));
-            workspace.addView(viewer, viewerParams);
-            workspace.addView(scroll(controls), new LinearLayout.LayoutParams(dp(340), -1));
-            workspaceRoot.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
-        } else {
-            workspace.addView(viewer);
-            workspace.addView(controls, spaced(-1, -2, 18));
-            workspaceRoot.addView(scroll(workspace), new LinearLayout.LayoutParams(-1, 0, 1));
-        }
+        controlRow.addView(focus, new LinearLayout.LayoutParams(0, dp(52), 1));
+        controlRow.addView(more, new LinearLayout.LayoutParams(0, dp(52), 1));
+        dock.addView(controlRow, spaced(-1, -2, 10));
+
+        workspaceRoot.addView(dock, spaced(-1, -2, 10));
 
         screenRoot = new FrameLayout(this);
         screenRoot.addView(workspaceRoot, new FrameLayout.LayoutParams(-1, -1));
@@ -216,6 +230,71 @@ public final class MainActivity extends Activity implements CameraController.Obs
         screenRoot.addView(downloadOverlay, new FrameLayout.LayoutParams(-1, -1));
         setContentView(screenRoot);
         workspaceRoot.requestApplyInsets();
+    }
+
+    /** 小号二级按钮：用于顶部栏与底部控制坞。 */
+    private Button smallButton(String value, View.OnClickListener listener) {
+        Button button = button(value, false, listener);
+        button.setTextSize(12);
+        button.setMinHeight(dp(40));
+        button.setMinimumHeight(dp(40));
+        return button;
+    }
+
+    /** 半透明悬浮 chip：叠加在预览区上的信息标签。 */
+    private TextView overlayChip(String value) {
+        TextView chip = text(value, 11, TEXT);
+        chip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chip.setBackground(rounded(0x99000000, 12));
+        chip.setGravity(Gravity.CENTER);
+        return chip;
+    }
+
+    /** 曝光参数 chip：单行"标签 值"，点击弹出选择。 */
+    private void addPropertyChip(LinearLayout parent, int property, String label) {
+        Button chip = new Button(this);
+        chip.setAllCaps(false);
+        chip.setTextSize(12);
+        chip.setTextColor(TEXT);
+        chip.setText(label + "  —");
+        chip.setTag(label);
+        chip.setMinHeight(dp(40));
+        chip.setMinimumHeight(dp(40));
+        chip.setPadding(dp(14), 0, dp(14), 0);
+        chip.setBackground(rounded(0xFF222D3C, 14));
+        chip.setOnClickListener(v -> selectProperty(property, label));
+        properties.put(property, chip);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(40));
+        params.setMarginEnd(dp(8));
+        parent.addView(chip, params);
+    }
+
+    /** 「更多」收拢低频操作：镜头微调 / 导出预览 / 连接指南。 */
+    private void showMoreMenu() {
+        Camera camera = controller.camera();
+        boolean lensSupported = controller.connected() && controller.live()
+                && camera != null && camera.isDriveLensSupported();
+        List<String> items = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        items.add(grid ? "网格线 开 → 关" : "网格线 关 → 开");
+        actions.add(() -> {
+            grid = !grid;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", grid).apply();
+            preview.setGrid(grid);
+        });
+        if (lensSupported) {
+            items.add("焦点 −（向近微调）");
+            actions.add(() -> driveLens(Camera.DriveLens.Near));
+            items.add("焦点 +（向远微调）");
+            actions.add(() -> driveLens(Camera.DriveLens.Far));
+        }
+        items.add("导出 JPEG 预览");
+        actions.add(this::exportPreview);
+        items.add("连接指南");
+        actions.add(this::showGuide);
+        new AlertDialog.Builder(this)
+                .setItems(items.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
+                .show();
     }
 
     private LinearLayout buildLibraryOverlay() {
@@ -601,21 +680,6 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 .show();
     }
 
-    private void addPropertyRow(LinearLayout parent, int first, String firstLabel, int second, String secondLabel) {
-        LinearLayout row = row();
-        for (int i = 0; i < 2; i++) {
-            int property = i == 0 ? first : second;
-            String label = i == 0 ? firstLabel : secondLabel;
-            Button button = button(label + "\n—", false, v -> selectProperty(property, label));
-            button.setTag(label);
-            properties.put(property, button);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(76), 1);
-            if (i == 0) params.setMarginEnd(dp(8));
-            row.addView(button, params);
-        }
-        parent.addView(row, spaced(-1, -2, 10));
-    }
-
     @Override public void onStateChanged() {
         if (connectionState == null) return;
         Camera camera = controller.camera();
@@ -631,31 +695,31 @@ public final class MainActivity extends Activity implements CameraController.Obs
         connectionState.setTextColor(controller.status == CameraController.Status.ERROR ? 0xFFFF9A8B : ACCENT);
         deviceName.setText(connected ? camera.getDeviceName() : "连接你的相机");
         message.setText(controller.message);
-        connect.setText(connected ? "断开连接" : "连接相机");
+        connect.setText(connected ? "断开" : "连接相机");
         connect.setEnabled(controller.status != CameraController.Status.PERMISSION && controller.status != CameraController.Status.CONNECTING);
         live.setEnabled(connected && camera.isLiveViewSupported() && !controller.liveTransition && !controller.bulb);
-        live.setText(controller.liveTransition ? "切换中…" : controller.live() ? "停止实时取景" : "开启实时取景");
+        live.setText(controller.liveTransition ? "切换中…" : controller.live() ? "停止取景" : "实时取景");
         focus.setEnabled(connected && camera.isAutoFocusSupported() && !controller.focusPending && !controller.capturePending);
-        focus.setText(controller.focusPending ? "对焦中…" : "自动对焦");
-        near.setEnabled(connected && controller.live() && camera.isDriveLensSupported());
-        far.setEnabled(near.isEnabled());
+        focus.setText(controller.focusPending ? "对焦中…" : "对焦");
         shutter.setEnabled(connected && !controller.liveTransition && (!controller.capturePending || controller.bulb));
-        shutter.setText(controller.bulb ? "■  结束曝光" : controller.capturePending ? "拍摄中…" : "◎  拍摄");
+        shutter.setText(controller.bulb ? "结束" : controller.capturePending ? "…" : "拍摄");
+        shutter.setAlpha(shutter.isEnabled() ? 1f : 0.45f);
         review.setEnabled(controller.lastPhoto != null);
-        review.setText(reviewing ? "返回取景" : "查看照片");
+        review.setAlpha(review.isEnabled() ? 1f : 0.5f);
+        review.setText(reviewing ? "回看中 · 点击返回"
+                : controller.lastPhoto == null ? "尚无新拍摄"
+                : "已接收 " + controller.shotCount + " 张 · 点击回看");
         libraryButton.setEnabled(connected);
         preview.setReview(reviewing);
         preview.setBitmap(reviewing ? controller.lastPhoto : controller.live() ? controller.frame : null);
         preview.setPlaceholder(connected ? "相机已就绪" : "你的下一张作品，从这里开始",
                 connected ? "开启实时取景，或打开照片库浏览相机存储卡" : "USB 连接 · Canon / Nikon");
-        photoInfo.setText(controller.lastPhoto == null ? "拍摄后的 JPEG 可在这里查看"
-                : "已接收 " + controller.shotCount + " 张 · " + controller.lastFilename);
         metadata.setText(connected ? "模式 " + propertyText(camera, Camera.Property.ShootingMode)
                 + "  ·  " + (controller.live() ? "LIVE VIEW" : "USB PTP") : "USB PTP · 远程控制");
         for (Map.Entry<Integer, Button> entry : properties.entrySet()) {
             int property = entry.getKey();
             Button button = entry.getValue();
-            button.setText(button.getTag() + "\n" + (connected ? propertyText(camera, property) : "—"));
+            button.setText(button.getTag() + "  " + (connected ? propertyText(camera, property) : "—"));
             button.setEnabled(connected && !controller.bulb && camera.isSettingPropertyPossible(property)
                     && camera.getPropertyDesc(property).length > 0);
         }
@@ -1059,7 +1123,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (controller.lastPhoto == null) { Toast.makeText(this, "请先拍摄一张 JPEG 照片", Toast.LENGTH_SHORT).show(); return; }
         exportBitmap = controller.lastPhoto;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/jpeg").putExtra(Intent.EXTRA_TITLE, "RemoteCam-" + System.currentTimeMillis() + "-preview.jpg");
+                .setType("image/jpeg").putExtra(Intent.EXTRA_TITLE, "LSMORE-" + System.currentTimeMillis() + "-preview.jpg");
         startActivityForResult(intent, EXPORT_PREVIEW);
     }
 
