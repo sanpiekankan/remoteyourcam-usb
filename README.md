@@ -29,6 +29,22 @@ through the system file picker. The session closes when the app leaves the foreg
 
 Not yet verified on real hardware: Canon/Nikon sessions, live view, capture and image transfer.
 
+### Photo and video library
+
+The camera media library lists photos and common video files together. JPEG/RAW pairs retain
+their existing grouping; each video is a separate item. Tap a video for its camera-provided
+cover, then tap Play to cache the complete original over USB and play it inside the app.
+Missing camera thumbnails use a video placeholder and never trigger an automatic full transfer.
+Playback uses Android's system codecs; unsupported videos can still be downloaded unchanged.
+
+Single and mixed batch downloads use bounded-memory PTP streaming into the selected document
+folder. A completed video preview cache is reused for downloads. Standard `GetObject` container
+length limits apply; unknown lengths and oversized objects are rejected rather than truncated.
+
+Validation: `gradlew :app:assembleDebug :app:testDebugUnitTest :camera-core:testDebugUnitTest`.
+Real-camera playback, large transfers and device/codec compatibility still require hardware
+validation; see `doc/VideoMedia.md`.
+
 ## Remote Your Cam OSS
 
 This Android app allows you to control a Canon or Nikon DSLR camera through USB.

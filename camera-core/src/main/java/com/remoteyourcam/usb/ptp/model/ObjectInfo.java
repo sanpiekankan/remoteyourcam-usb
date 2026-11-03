@@ -54,10 +54,10 @@ public class ObjectInfo {
 
     public void decode(ByteBuffer b, int length) {
         storageId = b.getInt();
-        objectFormat = b.getShort();
+        objectFormat = b.getShort() & 0xFFFF;
         protectionStatus = b.getShort();
         objectCompressedSize = b.getInt();
-        thumbFormat = b.getShort();
+        thumbFormat = b.getShort() & 0xFFFF;
         thumbCompressedSize = b.getInt();
         thumbPixWidth = b.getInt();
         thumbPixHeight = b.getInt();

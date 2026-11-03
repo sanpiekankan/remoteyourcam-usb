@@ -16,7 +16,9 @@
 package com.remoteyourcam.usb.ptp;
 
 import java.io.File;
+import java.io.OutputStream;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import android.graphics.Bitmap;
 
@@ -129,6 +131,11 @@ public interface Camera {
         void onTransferProgress(int objectHandle, long transferredBytes, long totalBytes);
     }
 
+    /** Callback runs on the camera worker; the caller owns and closes the output stream. */
+    interface RetrieveObjectStreamListener {
+        void onObjectStreamRetrieved(int handle, ObjectInfo info, long bytes, Exception error);
+    }
+
     void setWorkerListener(WorkerListener listener);
 
     void setCapturedPictureSampleSize(int sampleSize);
@@ -206,4 +213,8 @@ public interface Camera {
     void retrieveObject(RetrieveObjectListener listener, int objectHandle);
 
     void retrieveObject(RetrieveObjectListener listener, int objectHandle, TransferProgressListener progressListener);
+
+    void retrieveObjectStream(RetrieveObjectStreamListener listener, int objectHandle,
+                              OutputStream output, TransferProgressListener progress,
+                              BooleanSupplier cancelled);
 }

@@ -20,15 +20,16 @@ final class CameraMediaEntry {
     final String filename;
     final String captureDate;
     final String modificationDate;
-    final int sizeBytes;
+    final long sizeBytes;
     final int width;
     final int height;
     final boolean raw;
+    final boolean video;
     final String extension;
     Bitmap thumbnail;
 
     CameraMediaEntry(int handle, int storageId, int objectFormat, String storageLabel, String filename,
-                     String captureDate, String modificationDate, int sizeBytes, int width, int height,
+                     String captureDate, String modificationDate, long sizeBytes, int width, int height,
                      boolean raw, String extension, Bitmap thumbnail) {
         this.handle = handle;
         this.storageId = storageId;
@@ -41,12 +42,23 @@ final class CameraMediaEntry {
         this.width = width;
         this.height = height;
         this.raw = raw;
-        this.extension = extension;
+        this.extension = extension == null ? "" : extension.toLowerCase(Locale.ROOT);
+        this.video = isVideoFormat(objectFormat, this.extension);
         this.thumbnail = thumbnail;
     }
 
     String badge() {
-        return raw ? "RAW" : formatName();
+        return video ? "视频 · " + formatName() : raw ? "RAW" : formatName();
+    }
+
+    static boolean isVideoFormat(int format, String extension) {
+        return format == PtpConstants.ObjectFormat.AVI
+                || format == PtpConstants.ObjectFormat.MPEG
+                || format == PtpConstants.ObjectFormat.ASF
+                || format == PtpConstants.ObjectFormat.EosMOV
+                || java.util.Arrays.asList("mp4", "mov", "avi", "mpeg", "mpg", "asf", "wmv",
+                        "m4v", "3gp", "mkv", "mts", "m2ts")
+                        .contains(extension == null ? "" : extension.toLowerCase(Locale.ROOT));
     }
 
     String formatName() {
@@ -82,7 +94,7 @@ final class CameraMediaEntry {
     }
 
     boolean canDecodeLargePreview() {
-        return !raw && ("jpg".equals(extension) || "jpeg".equals(extension) || "png".equals(extension));
+        return !video && !raw && ("jpg".equals(extension) || "jpeg".equals(extension) || "png".equals(extension));
     }
 
     String stem() {
