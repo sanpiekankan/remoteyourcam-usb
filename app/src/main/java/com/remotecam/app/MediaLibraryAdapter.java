@@ -26,9 +26,18 @@ final class MediaLibraryAdapter extends BaseAdapter {
     private final List<CameraAlbumItem> items = new ArrayList<>();
     private final Set<String> selectedIds = new HashSet<>();
     private ThumbnailRequester thumbnailRequester;
+    private int cellSize;
 
     MediaLibraryAdapter(Context context) {
         this.context = context;
+    }
+
+    /** Explicit square cell size computed from the measured grid width; 0 = let the cell self-measure. */
+    void setCellSize(int px) {
+        if (cellSize != px) {
+            cellSize = px;
+            notifyDataSetChanged();
+        }
     }
 
     void setThumbnailRequester(ThumbnailRequester requester) {
@@ -62,7 +71,6 @@ final class MediaLibraryAdapter extends BaseAdapter {
             SquareCell root = new SquareCell(context);
             root.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
             root.setBackgroundColor(0xFF1B2430);
-
             ImageView thumb = new ImageView(context);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             root.addView(thumb, new FrameLayout.LayoutParams(-1, -1));
@@ -105,6 +113,13 @@ final class MediaLibraryAdapter extends BaseAdapter {
             root.setTag(holder);
             convertView = root;
         } else holder = (CellHolder) convertView.getTag();
+
+        if (cellSize > 0) {
+            AbsListView.LayoutParams current = (AbsListView.LayoutParams) convertView.getLayoutParams();
+            if (current == null || current.height != cellSize) {
+                convertView.setLayoutParams(new AbsListView.LayoutParams(cellSize, cellSize));
+            }
+        }
 
         CameraAlbumItem item = getItem(position);
         Bitmap bitmap = item.coverBitmap();

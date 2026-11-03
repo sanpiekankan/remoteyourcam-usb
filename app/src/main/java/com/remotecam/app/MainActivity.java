@@ -3,6 +3,7 @@ package com.remotecam.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.graphics.Typeface;
@@ -162,61 +163,60 @@ public final class MainActivity extends Activity implements CameraController.Obs
         metadataParams.setMargins(dp(10), 0, dp(10), dp(10));
         previewFrame.addView(metadata, metadataParams);
 
-        workspaceRoot.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1));
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        if (landscape) {
+            // 横屏：预览居左占满，右侧固定宽度控制栏（符合相机应用横屏习惯）
+            LinearLayout mainRow = new LinearLayout(this);
+            mainRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(0, -1, 1);
+            previewParams.topMargin = dp(8);
+            mainRow.addView(previewFrame, previewParams);
 
-        // 底部控制坞
-        LinearLayout dock = column();
-        dock.setBackground(rounded(PANEL, 20));
-        dock.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout rail = column();
+            rail.setBackground(rounded(PANEL, 20));
+            rail.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        // 曝光参数：横向滑动 chip，不再占用整屏宫格
-        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
-        chipScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout chipRow = row();
-        chipRow.setGravity(Gravity.START);
-        addPropertyChip(chipRow, Camera.Property.ShutterSpeed, "快门");
-        addPropertyChip(chipRow, Camera.Property.ApertureValue, "光圈");
-        addPropertyChip(chipRow, Camera.Property.IsoSpeed, "ISO");
-        addPropertyChip(chipRow, Camera.Property.Whitebalance, "白平衡");
-        addPropertyChip(chipRow, Camera.Property.ExposureCompensation, "曝光补偿");
-        addPropertyChip(chipRow, Camera.Property.ColorTemperature, "色温");
-        chipScroll.addView(chipRow);
-        dock.addView(chipScroll, spaced(-1, -2, 10));
+            LinearLayout chipRow1 = row();
+            addPropertyChip(chipRow1, Camera.Property.ShutterSpeed, "快门", true);
+            addPropertyChip(chipRow1, Camera.Property.ApertureValue, "光圈", true);
+            rail.addView(chipRow1);
+            LinearLayout chipRow2 = row();
+            addPropertyChip(chipRow2, Camera.Property.IsoSpeed, "ISO", true);
+            addPropertyChip(chipRow2, Camera.Property.Whitebalance, "白平衡", true);
+            rail.addView(chipRow2, spaced(-1, -2, 8));
+            LinearLayout chipRow3 = row();
+            addPropertyChip(chipRow3, Camera.Property.ExposureCompensation, "曝光补偿", true);
+            addPropertyChip(chipRow3, Camera.Property.ColorTemperature, "色温", true);
+            rail.addView(chipRow3, spaced(-1, -2, 8));
 
-        // 主操作行：照片库 / 实时取景 / 大圆快门 / 对焦 / 更多
-        LinearLayout controlRow = row();
-        controlRow.setGravity(Gravity.CENTER_VERTICAL);
-        libraryButton = smallButton("照片库", v -> openLibrary());
-        live = smallButton("实时取景", v -> { reviewing = false; preview.setReview(false); controller.toggleLive(); });
-        focus = smallButton("对焦", v -> controller.focus());
-        Button more = smallButton("更多", v -> showMoreMenu());
-        controlRow.addView(libraryButton, new LinearLayout.LayoutParams(0, dp(52), 1));
-        controlRow.addView(live, new LinearLayout.LayoutParams(0, dp(52), 1));
+            libraryButton = smallButton("照片库", v -> openLibrary());
+            live = smallButton("实时取景", v -> { reviewing = false; preview.setReview(false); controller.toggleLive(); });
+            focus = smallButton("对焦", v -> controller.focus());
+            Button more = smallButton("更多", v -> showMoreMenu());
+            LinearLayout actionRow1 = row();
+            actionRow1.addView(libraryButton, new LinearLayout.LayoutParams(0, dp(46), 1));
+            actionRow1.addView(live, new LinearLayout.LayoutParams(0, dp(46), 1));
+            rail.addView(actionRow1, spaced(-1, -2, 12));
+            LinearLayout actionRow2 = row();
+            actionRow2.addView(focus, new LinearLayout.LayoutParams(0, dp(46), 1));
+            actionRow2.addView(more, new LinearLayout.LayoutParams(0, dp(46), 1));
+            rail.addView(actionRow2, spaced(-1, -2, 6));
 
-        shutter = new Button(this);
-        shutter.setText("拍摄");
-        shutter.setTextSize(14);
-        shutter.setAllCaps(false);
-        shutter.setTextColor(BG);
-        GradientDrawable shutterBg = new GradientDrawable();
-        shutterBg.setShape(GradientDrawable.OVAL);
-        shutterBg.setColor(ACCENT);
-        shutterBg.setStroke(dp(3), 0x66FFFFFF);
-        shutter.setBackground(shutterBg);
-        shutter.setContentDescription("拍摄");
-        shutter.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-            controller.capture();
-        });
-        LinearLayout.LayoutParams shutterParams = new LinearLayout.LayoutParams(dp(76), dp(76));
-        shutterParams.setMargins(dp(10), 0, dp(10), 0);
-        controlRow.addView(shutter, shutterParams);
+            shutter = buildShutterButton();
+            LinearLayout shutterWrap = new LinearLayout(this);
+            shutterWrap.setGravity(Gravity.CENTER);
+            shutterWrap.addView(shutter, new LinearLayout.LayoutParams(dp(84), dp(84)));
+            rail.addView(shutterWrap, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        controlRow.addView(focus, new LinearLayout.LayoutParams(0, dp(52), 1));
-        controlRow.addView(more, new LinearLayout.LayoutParams(0, dp(52), 1));
-        dock.addView(controlRow, spaced(-1, -2, 10));
-
-        workspaceRoot.addView(dock, spaced(-1, -2, 10));
+            LinearLayout.LayoutParams railParams = new LinearLayout.LayoutParams(dp(288), -1);
+            railParams.setMarginStart(dp(10));
+            railParams.topMargin = dp(8);
+            mainRow.addView(rail, railParams);
+            workspaceRoot.addView(mainRow, new LinearLayout.LayoutParams(-1, 0, 1));
+        } else {
+            workspaceRoot.addView(previewFrame, new LinearLayout.LayoutParams(-1, 0, 1));
+            buildPortraitDock(workspaceRoot);
+        }
 
         screenRoot = new FrameLayout(this);
         screenRoot.addView(workspaceRoot, new FrameLayout.LayoutParams(-1, -1));
@@ -230,6 +230,66 @@ public final class MainActivity extends Activity implements CameraController.Obs
         screenRoot.addView(downloadOverlay, new FrameLayout.LayoutParams(-1, -1));
         setContentView(screenRoot);
         workspaceRoot.requestApplyInsets();
+    }
+
+    /** 竖屏底部控制坞：曝光 chips 横滑 + 照片库/实时取景/圆形快门/对焦/更多。 */
+    private void buildPortraitDock(LinearLayout workspaceRoot) {
+        LinearLayout dock = column();
+        dock.setBackground(rounded(PANEL, 20));
+        dock.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = row();
+        chipRow.setGravity(Gravity.START);
+        addPropertyChip(chipRow, Camera.Property.ShutterSpeed, "快门");
+        addPropertyChip(chipRow, Camera.Property.ApertureValue, "光圈");
+        addPropertyChip(chipRow, Camera.Property.IsoSpeed, "ISO");
+        addPropertyChip(chipRow, Camera.Property.Whitebalance, "白平衡");
+        addPropertyChip(chipRow, Camera.Property.ExposureCompensation, "曝光补偿");
+        addPropertyChip(chipRow, Camera.Property.ColorTemperature, "色温");
+        chipScroll.addView(chipRow);
+        dock.addView(chipScroll, spaced(-1, -2, 10));
+
+        LinearLayout controlRow = row();
+        controlRow.setGravity(Gravity.CENTER_VERTICAL);
+        libraryButton = smallButton("照片库", v -> openLibrary());
+        live = smallButton("实时取景", v -> { reviewing = false; preview.setReview(false); controller.toggleLive(); });
+        focus = smallButton("对焦", v -> controller.focus());
+        Button more = smallButton("更多", v -> showMoreMenu());
+        controlRow.addView(libraryButton, new LinearLayout.LayoutParams(0, dp(52), 1));
+        controlRow.addView(live, new LinearLayout.LayoutParams(0, dp(52), 1));
+
+        shutter = buildShutterButton();
+        LinearLayout.LayoutParams shutterParams = new LinearLayout.LayoutParams(dp(76), dp(76));
+        shutterParams.setMargins(dp(10), 0, dp(10), 0);
+        controlRow.addView(shutter, shutterParams);
+
+        controlRow.addView(focus, new LinearLayout.LayoutParams(0, dp(52), 1));
+        controlRow.addView(more, new LinearLayout.LayoutParams(0, dp(52), 1));
+        dock.addView(controlRow, spaced(-1, -2, 10));
+
+        workspaceRoot.addView(dock, spaced(-1, -2, 10));
+    }
+
+    /** 圆形快门按钮，竖屏/横屏共用。 */
+    private Button buildShutterButton() {
+        Button button = new Button(this);
+        button.setText("拍摄");
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setTextColor(BG);
+        GradientDrawable background = new GradientDrawable();
+        background.setShape(GradientDrawable.OVAL);
+        background.setColor(ACCENT);
+        background.setStroke(dp(3), 0x66FFFFFF);
+        button.setBackground(background);
+        button.setContentDescription("拍摄");
+        button.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+            controller.capture();
+        });
+        return button;
     }
 
     /** 小号二级按钮：用于顶部栏与底部控制坞。 */
@@ -252,6 +312,10 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     /** 曝光参数 chip：单行"标签 值"，点击弹出选择。 */
     private void addPropertyChip(LinearLayout parent, int property, String label) {
+        addPropertyChip(parent, property, label, false);
+    }
+
+    private void addPropertyChip(LinearLayout parent, int property, String label, boolean expand) {
         Button chip = new Button(this);
         chip.setAllCaps(false);
         chip.setTextSize(12);
@@ -264,7 +328,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
         chip.setBackground(rounded(0xFF222D3C, 14));
         chip.setOnClickListener(v -> selectProperty(property, label));
         properties.put(property, chip);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(40));
+        LinearLayout.LayoutParams params = expand
+                ? new LinearLayout.LayoutParams(0, dp(40), 1)
+                : new LinearLayout.LayoutParams(-2, dp(40));
         params.setMarginEnd(dp(8));
         parent.addView(chip, params);
     }
@@ -300,10 +366,11 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private LinearLayout buildLibraryOverlay() {
         LinearLayout overlay = column();
         overlay.setBackgroundColor(0xF20B1118);
-        overlay.setPadding(dp(16), dp(16), dp(16), dp(16));
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        overlay.setPadding(dp(16), landscape ? dp(10) : dp(16), dp(16), landscape ? dp(10) : dp(16));
 
         LinearLayout header = row();
-        TextView title = text("相机照片库", 20, TEXT);
+        TextView title = text("相机照片库", landscape ? 18 : 20, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         libraryLiveIndicator = text("● 直播中", 11, ACCENT);
@@ -324,11 +391,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         overlay.addView(header);
 
         libraryStatus = text("从相机读取照片列表…", 12, MUTED);
-        overlay.addView(libraryStatus, spaced(-1, -2, 10));
         librarySelection = text("点击查看大图 · 长按下载原图", 12, MUTED);
-        overlay.addView(librarySelection, spaced(-1, -2, 4));
-
-        LinearLayout selectRow = row();
         librarySelectAll = button("全选", false, v -> {
             selectedAlbumIds.clear();
             for (CameraAlbumItem item : libraryItems) selectedAlbumIds.add(item.id);
@@ -338,9 +401,23 @@ public final class MainActivity extends Activity implements CameraController.Obs
             selectedAlbumIds.clear();
             updateLibrarySelectionUi();
         });
-        selectRow.addView(librarySelectAll, new LinearLayout.LayoutParams(0, dp(44), 1));
-        selectRow.addView(libraryClear, new LinearLayout.LayoutParams(0, dp(44), 1));
-        overlay.addView(selectRow, spaced(-1, -2, 6));
+
+        if (landscape) {
+            // 横屏：状态/选择信息与全选按钮合并为一行，省下两行高度给网格
+            LinearLayout statusRow = row();
+            statusRow.addView(libraryStatus, new LinearLayout.LayoutParams(0, -2, 1));
+            statusRow.addView(librarySelection);
+            statusRow.addView(librarySelectAll);
+            statusRow.addView(libraryClear);
+            overlay.addView(statusRow, spaced(-1, -2, 6));
+        } else {
+            overlay.addView(libraryStatus, spaced(-1, -2, 10));
+            overlay.addView(librarySelection, spaced(-1, -2, 4));
+            LinearLayout selectRow = row();
+            selectRow.addView(librarySelectAll, new LinearLayout.LayoutParams(0, dp(44), 1));
+            selectRow.addView(libraryClear, new LinearLayout.LayoutParams(0, dp(44), 1));
+            overlay.addView(selectRow, spaced(-1, -2, 6));
+        }
 
         libraryGrid = new GridView(this);
         int columns = Math.max(3, getResources().getConfiguration().screenWidthDp / 130);
@@ -365,6 +442,15 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 if (firstVisibleItem <= 1) clearNewPhotoBadge();
             }
         });
+        // 横屏 / 竖屏都按实际网格宽度计算列数与正方形单元格尺寸（EXACTLY 宽高，不再依赖自测量）
+        libraryGrid.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            int gridWidth = libraryGrid.getWidth() - libraryGrid.getPaddingLeft() - libraryGrid.getPaddingRight();
+            if (gridWidth <= 0) return;
+            int cols = Math.max(3, gridWidth / dp(130));
+            int cell = (gridWidth - dp(6) * (cols - 1)) / cols;
+            if (libraryGrid.getNumColumns() != cols) libraryGrid.setNumColumns(cols);
+            libraryAdapter.setCellSize(cell);
+        });
         FrameLayout gridFrame = new FrameLayout(this);
         gridFrame.addView(libraryGrid, new FrameLayout.LayoutParams(-1, -1));
         newPhotoChip = new TextView(this);
@@ -383,11 +469,10 @@ public final class MainActivity extends Activity implements CameraController.Obs
         chipParams.topMargin = dp(8);
         gridFrame.addView(newPhotoChip, chipParams);
         LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(-1, 0, 1);
-        gridParams.topMargin = dp(10);
+        gridParams.topMargin = dp(landscape ? 6 : 10);
         overlay.addView(gridFrame, gridParams);
 
         libraryFolder = text(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri), 11, MUTED);
-        overlay.addView(libraryFolder, spaced(-1, -2, 10));
 
         downloadStrip = column();
         downloadStrip.setBackground(rounded(PANEL, 14));
@@ -401,17 +486,29 @@ public final class MainActivity extends Activity implements CameraController.Obs
         LinearLayout.LayoutParams stripProgressParams = new LinearLayout.LayoutParams(-1, dp(6));
         stripProgressParams.topMargin = dp(6);
         downloadStrip.addView(downloadStripProgress, stripProgressParams);
-        overlay.addView(downloadStrip, spaced(-1, -2, 8));
 
-        LinearLayout actions = row();
         libraryChooseFolder = button("选择下载目录", false, v -> pickDownloadFolder(null));
         downloadQueueButton = button("下载队列", false, v -> openDownloads());
-        actions.addView(libraryChooseFolder, new LinearLayout.LayoutParams(0, dp(48), 1));
-        actions.addView(downloadQueueButton, new LinearLayout.LayoutParams(0, dp(48), 1));
-        overlay.addView(actions, spaced(-1, -2, 6));
+        libraryDownloadSelected = button("批量下载所选", true, v -> requestDownload(selectedEntries(), selectedTitle()));
 
-        libraryDownloadSelected = button("后台批量下载所选", true, v -> requestDownload(selectedEntries(), selectedTitle()));
-        overlay.addView(libraryDownloadSelected, spaced(-1, dp(48), 8));
+        if (landscape) {
+            // 横屏：目录说明与三个操作合并为一行
+            LinearLayout bottomRow = row();
+            bottomRow.addView(libraryFolder, new LinearLayout.LayoutParams(0, -2, 1));
+            bottomRow.addView(libraryChooseFolder);
+            bottomRow.addView(downloadQueueButton);
+            bottomRow.addView(libraryDownloadSelected);
+            overlay.addView(downloadStrip, spaced(-1, -2, 6));
+            overlay.addView(bottomRow, spaced(-1, -2, 6));
+        } else {
+            overlay.addView(libraryFolder, spaced(-1, -2, 10));
+            overlay.addView(downloadStrip, spaced(-1, -2, 8));
+            LinearLayout actions = row();
+            actions.addView(libraryChooseFolder, new LinearLayout.LayoutParams(0, dp(48), 1));
+            actions.addView(downloadQueueButton, new LinearLayout.LayoutParams(0, dp(48), 1));
+            overlay.addView(actions, spaced(-1, -2, 6));
+            overlay.addView(libraryDownloadSelected, spaced(-1, dp(48), 8));
+        }
         return overlay;
     }
 
