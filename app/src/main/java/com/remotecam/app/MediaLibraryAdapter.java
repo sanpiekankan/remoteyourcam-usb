@@ -73,6 +73,14 @@ final class MediaLibraryAdapter extends BaseAdapter {
             placeholder.setGravity(Gravity.CENTER);
             root.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
 
+            TextView play = new TextView(context);
+            play.setText("▶");
+            play.setTextSize(30);
+            play.setTextColor(0xFFFFFFFF);
+            play.setShadowLayer(dp(3), 0, 0, 0xFF000000);
+            play.setGravity(Gravity.CENTER);
+            root.addView(play, new FrameLayout.LayoutParams(-1, -1));
+
             TextView badge = new TextView(context);
             badge.setTextSize(9);
             badge.setTextColor(0xFF0D1117);
@@ -101,12 +109,13 @@ final class MediaLibraryAdapter extends BaseAdapter {
             name.setBackgroundColor(0x77000000);
             root.addView(name, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
-            holder = new CellHolder(root, thumb, placeholder, badge, check, name);
+            holder = new CellHolder(root, thumb, placeholder, play, badge, check, name);
             root.setTag(holder);
             convertView = root;
         } else holder = (CellHolder) convertView.getTag();
 
         CameraAlbumItem item = getItem(position);
+        holder.play.setVisibility(item.isVideo() ? View.VISIBLE : View.GONE);
         Bitmap bitmap = item.coverBitmap();
         if (bitmap != null && !bitmap.isRecycled()) {
             holder.thumb.setImageBitmap(bitmap);
@@ -150,6 +159,6 @@ final class MediaLibraryAdapter extends BaseAdapter {
         }
     }
 
-    private record CellHolder(FrameLayout root, ImageView thumb, TextView placeholder,
+    private record CellHolder(FrameLayout root, ImageView thumb, TextView placeholder, TextView play,
                               TextView badge, TextView check, TextView name) { }
 }

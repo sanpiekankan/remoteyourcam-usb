@@ -45,7 +45,8 @@ final class CameraAlbumItem {
             CameraMediaEntry anchor = previewEntry(group);
             LocalDateTime shotTime = anchor.captureDateTime();
             LocalDate day = shotTime != null ? shotTime.toLocalDate() : null;
-            String id = anchor.storageId + ":" + anchor.stem() + ":" + (day == null ? anchor.handle : day.toString());
+            String id = anchor.video ? "video:" + anchor.storageId + ":" + anchor.handle
+                    : anchor.storageId + ":" + anchor.stem() + ":" + (day == null ? anchor.handle : day.toString());
             items.add(new CameraAlbumItem(id, group, shotTime, day));
         }
         items.sort(Comparator
@@ -55,6 +56,7 @@ final class CameraAlbumItem {
     }
 
     private static String pairKey(CameraMediaEntry entry) {
+        if (entry.video) return "video|" + entry.storageId + "|" + entry.handle;
         LocalDate day = entry.captureDay();
         return entry.storageId + "|" + entry.stem() + "|" + (day == null ? "unknown" : day.toString());
     }
@@ -69,7 +71,7 @@ final class CameraAlbumItem {
     }
 
     CameraMediaEntry jpegAsset() {
-        for (CameraMediaEntry entry : assets) if (!entry.raw) return entry;
+        for (CameraMediaEntry entry : assets) if (!entry.video && !entry.raw) return entry;
         return null;
     }
 
@@ -80,6 +82,7 @@ final class CameraAlbumItem {
 
     boolean hasRaw() { return rawAsset() != null; }
     boolean hasJpeg() { return jpegAsset() != null; }
+    boolean isVideo() { return cover() != null && cover().video; }
 
     String title() {
         CameraMediaEntry cover = cover();

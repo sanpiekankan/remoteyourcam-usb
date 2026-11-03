@@ -20,9 +20,11 @@ import android.widget.*;
 import com.remoteyourcam.usb.ptp.Camera;
 
 import java.io.OutputStream;
+import java.io.File;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /** Adaptive Android shooting workspace with USB-only remote library/download workflow. */
@@ -31,6 +33,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private static final int MUTED = 0xFF919DAF, ACCENT = 0xFF5DE0BC;
     private static final int EXPORT_PREVIEW = 42;
     private static final int PICK_DOWNLOAD_FOLDER = 43;
+    private static final int DOWNLOAD_NOTIFICATIONS = 44;
 
     private CameraController controller;
     private PreviewView preview;
@@ -66,6 +69,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private Button viewerClose, viewerJpeg, viewerRaw, viewerDownload, viewerPrev, viewerNext;
     private CameraAlbumItem viewerItem;
     private int viewerLargeHandle = -1;
+    private VideoView viewerVideo;
+    private MediaController viewerVideoControls;
+    private Button viewerPlay;
+    private ProgressBar viewerVideoProgress;
+    private int viewerRequestToken;
+    private AtomicBoolean viewerVideoCancelled;
+    private File viewerVideoFile;
+    private boolean viewerVideoPrepared;
 
     private final List<DownloadTask> downloadTasks = new ArrayList<>();
     private DownloadTask activeDownloadTask;
@@ -146,7 +157,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         });
         photoRow.addView(review);
         photoRow.addView(button("导出预览", false, v -> exportPreview()));
-        libraryButton = button("照片库", false, v -> openLibrary());
+        libraryButton = button("媒体库", false, v -> openLibrary());
         photoRow.addView(libraryButton);
         viewer.addView(photoRow);
 
@@ -187,7 +198,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             controller.capture();
         });
         controls.addView(shutter, spaced(-1, dp(72), 16));
-        controls.addView(text("照片库以网格实时加载，点击查看大图、长按下载原图，JPEG+RAW 自动配对", 11, MUTED), spaced(-1, -2, 12));
+        controls.addView(text("媒体库支持照片和视频，点击预览、长按下载，JPEG+RAW 自动配对", 11, MUTED), spaced(-1, -2, 12));
 
         if (wide) {
             LinearLayout.LayoutParams viewerParams = new LinearLayout.LayoutParams(0, -1, 1);
@@ -221,7 +232,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         overlay.setPadding(dp(16), dp(16), dp(16), dp(16));
 
         LinearLayout header = row();
-        TextView title = text("相机照片库", 20, TEXT);
+        TextView title = text("相机媒体库", 20, TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         libraryRefresh = button("刷新", false, v -> refreshLibrary());
@@ -230,9 +241,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
         header.addView(libraryClose);
         overlay.addView(header);
 
-        libraryStatus = text("从相机读取照片列表…", 12, MUTED);
+        libraryStatus = text("从相机读取媒体列表…", 12, MUTED);
         overlay.addView(libraryStatus, spaced(-1, -2, 10));
-        librarySelection = text("点击查看大图 · 长按下载原图", 12, MUTED);
+        librarySelection = text("点击预览照片或视频 · 长按下载", 12, MUTED);
         overlay.addView(librarySelection, spaced(-1, -2, 4));
 
         LinearLayout selectRow = row();
@@ -401,7 +412,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             downloadList.addView(card, cardParams);
         }
         if (downloadTasks.isEmpty()) {
-            downloadList.addView(text("暂无下载任务。长按照片可下载原图，或从照片库批量下载。", 12, MUTED), spaced(-1, -2, 8));
+            downloadList.addView(text("暂无下载任务。长按媒体下载原文件，或从媒体库批量下载。", 12, MUTED), spaced(-1, -2, 8));
         }
     }
 
@@ -426,6 +437,16 @@ public final class MainActivity extends Activity implements CameraController.Obs
         viewerPreview.setSwipeListener(next -> navigateViewer(next ? 1 : -1));
         overlay.addView(viewerPreview, new FrameLayout.LayoutParams(-1, -1));
 
+        viewerVideo = new VideoView(this);
+        FrameLayout.LayoutParams videoParams = new FrameLayout.LayoutParams(-1, -1);
+        videoParams.topMargin = dp(72);
+        videoParams.bottomMargin = dp(220);
+        overlay.addView(viewerVideo, videoParams);
+        viewerVideo.setVisibility(View.GONE);
+        viewerVideoControls = new MediaController(this);
+        viewerVideoControls.setAnchorView(viewerVideo);
+        viewerVideo.setMediaController(viewerVideoControls);
+
         LinearLayout top = row();
         top.setPadding(dp(16), dp(12), dp(8), dp(12));
         top.setBackgroundColor(0x88000000);
@@ -441,10 +462,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         bottom.setBackgroundColor(0xCC10161E);
         viewerInfo = text("", 12, MUTED);
         bottom.addView(viewerInfo);
+        viewerVideoProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        viewerVideoProgress.setMax(100);
+        viewerVideoProgress.setVisibility(View.GONE);
+        bottom.addView(viewerVideoProgress, spaced(-1, dp(6), 4));
 
         LinearLayout navigation = row();
-        viewerPrev = button("← 上一张", false, v -> navigateViewer(-1));
-        viewerNext = button("下一张 →", false, v -> navigateViewer(1));
+        viewerPrev = button("← 上一项", false, v -> navigateViewer(-1));
+        viewerNext = button("下一项 →", false, v -> navigateViewer(1));
         navigation.addView(viewerPrev, new LinearLayout.LayoutParams(0, dp(44), 1));
         navigation.addView(viewerNext, new LinearLayout.LayoutParams(0, dp(44), 1));
         bottom.addView(navigation, spaced(-1, -2, 8));
@@ -459,6 +484,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
         viewerDownload = button("下载原图", true, v -> {
             if (viewerItem != null) requestDownload(viewerItem.assets, viewerItem.title());
         });
+        viewerPlay = button("播放", false, v -> playViewerVideo());
+        viewerPlay.setVisibility(View.GONE);
+        actions.addView(viewerPlay, new LinearLayout.LayoutParams(0, dp(48), 1));
         actions.addView(viewerJpeg, new LinearLayout.LayoutParams(0, dp(48), 1));
         actions.addView(viewerRaw, new LinearLayout.LayoutParams(0, dp(48), 1));
         actions.addView(viewerDownload, new LinearLayout.LayoutParams(0, dp(48), 1));
@@ -471,10 +499,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private void showViewer(CameraAlbumItem item) {
         if (item == null) return;
+        stopViewerVideo();
         viewerItem = item;
         viewerLargeHandle = -1;
         viewerOverlay.setVisibility(View.VISIBLE);
         viewerPreview.setBitmap(item.coverBitmap());
+        viewerPreview.setVisibility(View.VISIBLE);
+        viewerPreview.setPlaceholder(item.isVideo() ? "视频预览" : "正在读取照片",
+                item.isVideo() ? "点击播放，先读取到手机缓存" : "上下滑动切换 · 双指缩放 · 双击复位");
         updateViewerChrome();
         if (item.cover() != null && item.coverBitmap() == null) requestThumbnailForItem(item);
         CameraMediaEntry jpeg = item.jpegAsset();
@@ -490,7 +522,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         }
         int target = (current < 0 ? 0 : current) + delta;
         if (target < 0 || target >= libraryItems.size()) {
-            Toast.makeText(this, current < 0 ? "当前不在照片列表中" : (delta > 0 ? "已经是最后一张" : "已经是第一张"), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, current < 0 ? "当前不在媒体列表中" : (delta > 0 ? "已经是最后一项" : "已经是第一项"), Toast.LENGTH_SHORT).show();
             return;
         }
         CameraAlbumItem next = libraryItems.get(target);
@@ -507,11 +539,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
             if (libraryItems.get(i).id.equals(item.id)) { index = i; break; }
         }
         viewerTitle.setText(index >= 0 ? item.title() + "  (" + (index + 1) + "/" + libraryItems.size() + ")" : item.title());
-        viewerInfo.setText(item.subtitle() + " · " + item.badge() + " · 上下滑动切换照片");
+        viewerInfo.setText(item.subtitle() + " · " + item.badge()
+                + (item.isVideo() ? " · 点击播放后缓存视频" : " · 上下滑动切换"));
         updateViewerButtons();
     }
 
     private void closeViewer() {
+        stopViewerVideo();
         viewerOverlay.setVisibility(View.GONE);
         viewerItem = null;
     }
@@ -521,40 +555,163 @@ public final class MainActivity extends Activity implements CameraController.Obs
         boolean hasItem = viewerItem != null;
         viewerJpeg.setVisibility(hasItem && viewerItem.hasJpeg() ? View.VISIBLE : View.GONE);
         viewerRaw.setVisibility(hasItem && viewerItem.hasRaw() ? View.VISIBLE : View.GONE);
+        viewerPlay.setVisibility(hasItem && viewerItem.isVideo() ? View.VISIBLE : View.GONE);
+        viewerPlay.setEnabled(hasItem && (viewerVideoFile != null || controller.connected())
+                && viewerVideoCancelled == null && (viewerVideoFile == null || viewerVideoPrepared));
+        viewerDownload.setText(hasItem && viewerItem.isVideo() ? "下载视频" : "下载原图");
         viewerDownload.setEnabled(hasItem && controller.connected());
         if (viewerPrev != null) viewerPrev.setEnabled(hasItem && libraryItems.size() > 1);
         if (viewerNext != null) viewerNext.setEnabled(hasItem && libraryItems.size() > 1);
     }
 
     private void viewerLoadLarge(CameraMediaEntry entry) {
+        final int token = ++viewerRequestToken;
         Size target = new Size(getResources().getDisplayMetrics().widthPixels,
                 getResources().getDisplayMetrics().heightPixels);
         controller.loadLargePreview(entry, target, new CameraController.MediaPreviewCallback() {
             @Override public void onStarted(CameraMediaEntry current) {
+                if (!isCurrentPreview(token, current)) return;
                 viewerInfo.setText("正在读取 " + current.displayName() + " …");
             }
 
             @Override public void onLoaded(CameraMediaEntry current, Bitmap bitmap, String note) {
-                if (viewerItem == null) return;
+                if (!isCurrentPreview(token, current)) return;
                 viewerLargeHandle = current.handle;
                 viewerPreview.setBitmap(bitmap);
                 viewerInfo.setText(note + " · " + current.displayName());
             }
 
             @Override public void onError(CameraMediaEntry current, String error) {
+                if (!isCurrentPreview(token, current)) return;
                 viewerInfo.setText(error);
                 Toast.makeText(getApplicationContext(), error, Toast.LENGTH_LONG).show();
             }
         });
     }
 
+    private boolean isCurrentPreview(int token, CameraMediaEntry entry) {
+        return token == viewerRequestToken && viewerItem != null
+                && viewerOverlay.getVisibility() == View.VISIBLE
+                && viewerItem.assets.stream().anyMatch(asset -> asset.handle == entry.handle
+                        && asset.storageId == entry.storageId);
+    }
+
+    private void stopViewerVideo() {
+        ++viewerRequestToken;
+        if (viewerVideoCancelled != null) viewerVideoCancelled.set(true);
+        viewerVideoCancelled = null;
+        viewerVideoPrepared = false;
+        if (viewerVideoControls != null) viewerVideoControls.hide();
+        if (viewerVideo != null) {
+            viewerVideo.setOnPreparedListener(null);
+            viewerVideo.setOnCompletionListener(null);
+            viewerVideo.setOnErrorListener(null);
+            viewerVideo.stopPlayback();
+            viewerVideo.setVisibility(View.GONE);
+        }
+        if (viewerVideoFile != null) controller.releaseVideo(viewerVideoFile);
+        viewerVideoFile = null;
+        if (viewerVideoProgress != null) viewerVideoProgress.setVisibility(View.GONE);
+        if (viewerPlay != null) viewerPlay.setText("播放");
+    }
+
+    private void playViewerVideo() {
+        if (viewerItem == null || !viewerItem.isVideo()) return;
+        if (viewerVideoFile != null) {
+            if (!viewerVideoPrepared) return;
+            if (viewerVideo.isPlaying()) {
+                viewerVideo.pause();
+                viewerPlay.setText("继续播放");
+            } else {
+                viewerVideo.start();
+                viewerPlay.setText("暂停");
+                viewerVideoControls.show();
+            }
+            return;
+        }
+        if (viewerVideoCancelled != null) return;
+        CameraMediaEntry entry = viewerItem.cover();
+        final int token = ++viewerRequestToken;
+        AtomicBoolean cancelled = new AtomicBoolean();
+        viewerVideoCancelled = cancelled;
+        viewerPlay.setEnabled(false);
+        viewerVideoProgress.setProgress(0);
+        viewerVideoProgress.setIndeterminate(true);
+        viewerVideoProgress.setVisibility(View.VISIBLE);
+        viewerInfo.setText("正在读取视频到手机缓存…");
+        controller.loadVideoPreview(entry, cancelled, new CameraController.VideoPreviewCallback() {
+            @Override public void onProgress(CameraMediaEntry current, long bytes, long total) {
+                if (!isCurrentPreview(token, current)) return;
+                viewerVideoProgress.setIndeterminate(total <= 0);
+                if (total > 0) viewerVideoProgress.setProgress((int) Math.min(100, bytes * 100d / total));
+                viewerInfo.setText("正在缓存 " + current.displayName() + " · "
+                        + CameraMediaEntry.humanBytes(bytes) + " / " + CameraMediaEntry.humanBytes(total));
+            }
+
+            @Override public void onLoaded(CameraMediaEntry current, File file, long durationMillis) {
+                if (!isCurrentPreview(token, current)) {
+                    controller.releaseVideo(file);
+                    return;
+                }
+                viewerVideoCancelled = null;
+                viewerVideoFile = file;
+                viewerVideoPrepared = false;
+                viewerVideoProgress.setVisibility(View.GONE);
+                viewerPreview.setBitmap(current.thumbnail);
+                libraryAdapter.notifyDataSetChanged();
+                viewerVideo.setVisibility(View.VISIBLE);
+                viewerVideo.setOnPreparedListener(player -> {
+                    if (!isCurrentPreview(token, current)) return;
+                    viewerVideoPrepared = true;
+                    viewerPlay.setEnabled(true);
+                    viewerPreview.setVisibility(View.GONE);
+                    long duration = durationMillis > 0 ? durationMillis : viewerVideo.getDuration();
+                    viewerInfo.setText("已缓存 · " + current.displayName()
+                            + (duration > 0 ? " · " + formatVideoDuration(duration) : ""));
+                    if (resumed) {
+                        viewerVideo.start();
+                        viewerPlay.setText("暂停");
+                    } else viewerPlay.setText("播放");
+                    if (resumed) viewerVideoControls.show();
+                });
+                viewerVideo.setOnCompletionListener(player -> {
+                    if (isCurrentPreview(token, current)) viewerPlay.setText("重播");
+                });
+                viewerVideo.setOnErrorListener((player, what, extra) -> {
+                    if (!isCurrentPreview(token, current)) return true;
+                    stopViewerVideo();
+                    viewerPreview.setVisibility(View.VISIBLE);
+                    viewerInfo.setText("系统不支持该视频编码或文件已损坏，仍可下载原视频");
+                    updateViewerButtons();
+                    return true; // Avoid the platform's generic blocking error dialog.
+                });
+                viewerVideo.setVideoPath(file.getAbsolutePath());
+            }
+
+            @Override public void onError(CameraMediaEntry current, String error) {
+                if (!isCurrentPreview(token, current)) return;
+                viewerVideoCancelled = null;
+                viewerVideoProgress.setVisibility(View.GONE);
+                viewerInfo.setText(error);
+                updateViewerButtons();
+            }
+        });
+    }
+
+    private static String formatVideoDuration(long millis) {
+        long seconds = millis / 1000;
+        return seconds >= 3600
+                ? String.format(Locale.getDefault(), "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                : String.format(Locale.getDefault(), "%d:%02d", seconds / 60, seconds % 60);
+    }
+
     private void showItemActions(CameraAlbumItem item) {
         if (item == null) return;
         boolean selected = selectedAlbumIds.contains(item.id);
         String[] options = {
-                "下载原图（" + item.assets.size() + " 个文件 · " + CameraMediaEntry.humanBytes(item.totalBytes()) + "）",
+                (item.isVideo() ? "下载视频（" : "下载原图（") + item.assets.size() + " 个文件 · " + CameraMediaEntry.humanBytes(item.totalBytes()) + "）",
                 selected ? "取消选择该组" : "选择该组（用于批量下载）",
-                "查看大图"
+                item.isVideo() ? "预览视频" : "查看大图"
         };
         new AlertDialog.Builder(this).setTitle(item.title())
                 .setItems(options, (dialog, which) -> {
@@ -588,6 +745,25 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (connectionState == null) return;
         Camera camera = controller.camera();
         boolean connected = controller.connected();
+        if (!connected) {
+            if (viewerVideoCancelled != null || viewerVideoFile != null) {
+                stopViewerVideo();
+                viewerPreview.setVisibility(View.VISIBLE);
+                viewerInfo.setText("相机连接已断开");
+            }
+            boolean failedDownloads = false;
+            for (DownloadTask task : downloadTasks) {
+                if (task.state == DownloadTask.State.RUNNING || task.state == DownloadTask.State.QUEUED) {
+                    task.state = DownloadTask.State.FAILED;
+                    task.errors.add("相机连接已断开");
+                    failedDownloads = true;
+                }
+            }
+            if (failedDownloads) {
+                activeDownloadTask = null;
+                refreshDownloadUi();
+            }
+        }
         String state = switch (controller.status) {
             case DISCONNECTED -> "未连接";
             case PERMISSION -> "等待 USB 授权";
@@ -615,7 +791,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         preview.setReview(reviewing);
         preview.setBitmap(reviewing ? controller.lastPhoto : controller.live() ? controller.frame : null);
         preview.setPlaceholder(connected ? "相机已就绪" : "你的下一张作品，从这里开始",
-                connected ? "开启实时取景，或打开照片库浏览相机存储卡" : "USB 连接 · Canon / Nikon");
+                connected ? "开启实时取景，或打开媒体库浏览相机存储卡" : "USB 连接 · Canon / Nikon");
         photoInfo.setText(controller.lastPhoto == null ? "拍摄后的 JPEG 可在这里查看"
                 : "已接收 " + controller.shotCount + " 张 · " + controller.lastFilename);
         metadata.setText(connected ? "模式 " + propertyText(camera, Camera.Property.ShootingMode)
@@ -680,7 +856,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private void showGuide() {
         new AlertDialog.Builder(this).setTitle("让相机连接到手机")
-                .setMessage("1. 使用支持数据传输的 USB 线和 OTG 转接头。\n\n2. 开启相机，将 USB 模式设置为 PTP / 电脑遥控，关闭相机 Wi‑Fi。\n\n3. 点击「连接相机」，选择设备并允许 USB 访问。\n\n4. 打开「照片库」，照片以网格方式边加载边显示，JPEG+RAW 自动配对为一组。\n\n5. 点击任意照片查看大图与原图（支持双指缩放），可切换 RAW 内嵌预览；长按照片可下载原图或加入批量下载。\n\n批量下载支持在后台继续进行；缩略图按需懒加载，适合大量照片卡。")
+                .setMessage("1. 使用支持数据传输的 USB 线和 OTG 转接头。\n\n2. 开启相机，将 USB 模式设置为 PTP / 电脑遥控，关闭相机 Wi‑Fi。\n\n3. 点击「连接相机」，选择设备并允许 USB 访问。\n\n4. 打开「媒体库」，照片和视频以网格方式边加载边显示，JPEG+RAW 自动配对为一组。\n\n5. 点击照片查看大图（支持双指缩放），或点击视频预览后按「播放」缓存并播放视频。系统不支持的编码仍可下载原文件。\n\n6. 长按媒体可下载，或多选照片和视频批量下载。\n\n批量下载支持在后台继续进行；视频播放前需完整读取到手机缓存，请预留存储空间。")
                 .setPositiveButton("知道了", null).show();
     }
 
@@ -706,7 +882,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             libraryStatus.setText("请先连接相机");
             return;
         }
-        libraryStatus.setText("正在从相机读取照片元数据…");
+        libraryStatus.setText("正在从相机读取媒体元数据…");
         libraryEntries.clear();
         libraryItems.clear();
         selectedAlbumIds.clear();
@@ -718,7 +894,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         controller.loadMediaLibrary(new CameraController.MediaLibraryCallback() {
             @Override public void onStarted() {
                 libraryRefresh.setEnabled(false);
-                libraryStatus.setText("正在从相机读取照片元数据…");
+                libraryStatus.setText("正在从相机读取媒体元数据…");
             }
 
             @Override public void onProgress(int loaded, int total) {
@@ -759,9 +935,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 libraryAdapter.replace(libraryItems);
                 if (activeDownloadTask == null) {
                     libraryStatus.setText(libraryItems.isEmpty()
-                            ? (finalBatch ? "未发现可浏览的 JPEG / RAW" : "正在从相机读取照片元数据…")
+                            ? (finalBatch ? "未发现可浏览的照片或视频" : "正在从相机读取媒体元数据…")
                             : finalBatch
-                            ? "共 " + libraryItems.size() + " 组 / " + libraryEntries.size() + " 个文件 · 点击查看大图，长按下载原图"
+                            ? "共 " + libraryItems.size() + " 项 / " + libraryEntries.size() + " 个文件 · 点击预览，长按下载"
                             : "已加载 " + libraryItems.size() + " 组，持续读取中…");
                 }
                 prefetchVisibleThumbnails(libraryGrid.getFirstVisiblePosition(), libraryGrid.getChildCount());
@@ -806,8 +982,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryAdapter.setSelectedIds(selectedAlbumIds);
         int groups = selectedAlbumIds.size();
         int files = selectedEntries().size();
-        librarySelection.setText(groups == 0 ? "未选择照片"
-                : "已选择 " + groups + " 组 / " + files + " 个文件");
+        librarySelection.setText(groups == 0 ? "未选择媒体"
+                : "已选择 " + groups + " 项 / " + files + " 个文件");
         updateLibraryButtons();
     }
 
@@ -833,13 +1009,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private String selectedTitle() {
         int groups = selectedAlbumIds.size();
-        return groups == 0 ? "已选照片" : "已选 " + groups + " 组";
+        return groups == 0 ? "已选媒体" : "已选 " + groups + " 项";
     }
 
     /** Enqueues a download job, shows a visible "joined queue" confirmation and starts draining. */
     private void requestDownload(List<CameraMediaEntry> entries, String title) {
         if (entries == null || entries.isEmpty()) {
-            Toast.makeText(this, "请先选择要下载的照片", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "请先选择要下载的媒体", Toast.LENGTH_SHORT).show();
             return;
         }
         if (downloadFolderUri == null) {
@@ -856,6 +1032,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
         String jobTitle = title == null || title.isEmpty() ? (entries.size() + " 个文件") : title;
         long totalBytes = 0;
         for (CameraMediaEntry entry : entries) totalBytes += Math.max(0, entry.sizeBytes);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("download_notification_requested", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("download_notification_requested", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, DOWNLOAD_NOTIFICATIONS);
+        }
         DownloadTask task = new DownloadTask("task-" + (++downloadTaskSeq), jobTitle, new ArrayList<>(entries));
         task.totalBytes = totalBytes;
         task.fileTotal = entries.size();
@@ -884,6 +1067,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         refreshDownloadUi();
         controller.downloadMedia(downloadFolderUri, job.entries, new CameraController.DownloadCallback() {
             @Override public void onStarted(int totalFiles, long totalBytes) {
+                if (activeDownloadTask != job) return;
                 job.fileTotal = totalFiles;
                 job.totalBytes = Math.max(totalBytes, job.totalBytes);
                 job.stage = "开始传输";
@@ -891,6 +1075,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             }
 
             @Override public void onFileStarted(int index, int totalFiles, String filename, long fileBytes, long totalBytes) {
+                if (activeDownloadTask != job) return;
                 job.fileIndex = index;
                 job.fileTotal = totalFiles;
                 job.currentFile = filename;
@@ -900,6 +1085,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
             @Override public void onFileProgress(int index, int totalFiles, String filename, long fileProgressBytes, long fileBytes,
                                                  long completedBytes, long totalBytes, long bytesPerSecond, String stage) {
+                if (activeDownloadTask != job) return;
                 job.fileIndex = index;
                 job.fileTotal = totalFiles;
                 job.currentFile = filename;
@@ -913,12 +1099,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
             }
 
             @Override public void onCompleted(int successCount, int totalFiles, long totalBytes, List<String> errors) {
+                if (activeDownloadTask != job) return;
                 job.errors.clear();
                 if (errors != null) job.errors.addAll(errors);
                 if (job.state != DownloadTask.State.CANCELLED) {
                     job.state = errors == null || errors.isEmpty() ? DownloadTask.State.DONE : DownloadTask.State.FAILED;
                 }
-                job.completedBytes = Math.max(totalBytes, job.totalBytes);
+                job.completedBytes = totalBytes;
                 activeDownloadTask = null;
                 refreshDownloadUi();
                 Toast.makeText(getApplicationContext(),
@@ -930,6 +1117,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             }
 
             @Override public void onError(String message) {
+                if (activeDownloadTask != job) return;
                 if (job.state != DownloadTask.State.CANCELLED) job.state = DownloadTask.State.FAILED;
                 if (message != null && !message.isEmpty()) job.errors.add(message);
                 activeDownloadTask = null;
@@ -981,8 +1169,16 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 return;
             }
             downloadFolderUri = data.getData();
-            final int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            try { getContentResolver().takePersistableUriPermission(downloadFolderUri, flags); } catch (RuntimeException ignored) { }
+            boolean readGranted = (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+            boolean writeGranted = (data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0;
+            try {
+                if (readGranted && writeGranted) getContentResolver().takePersistableUriPermission(downloadFolderUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                else if (writeGranted) getContentResolver().takePersistableUriPermission(downloadFolderUri,
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                else if (readGranted) getContentResolver().takePersistableUriPermission(downloadFolderUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (RuntimeException ignored) { }
             getPreferences(MODE_PRIVATE).edit().putString("download_tree_uri", downloadFolderUri.toString()).apply();
             updateLibraryButtons();
             if (pendingDownloadAlbumIds != null && !pendingDownloadAlbumIds.isEmpty()) {
@@ -1025,6 +1221,11 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     @Override protected void onPause() {
         resumed = false;
+        if (viewerVideo != null && viewerVideo.isPlaying()) {
+            viewerVideo.pause();
+            viewerPlay.setText("继续播放");
+        }
+        if (viewerVideoControls != null) viewerVideoControls.hide();
         if (!isChangingConfigurations()) controller.setForeground(false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         super.onPause();
@@ -1037,6 +1238,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     @Override public Object onRetainNonConfigurationInstance() { controller.observe(null); return controller; }
 
     @Override protected void onDestroy() {
+        stopViewerVideo();
         if (!isChangingConfigurations() && !controller.hasBackgroundWork()) controller.close();
         exports.shutdown();
         super.onDestroy();

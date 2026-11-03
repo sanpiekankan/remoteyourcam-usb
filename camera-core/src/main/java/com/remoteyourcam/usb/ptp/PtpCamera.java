@@ -18,6 +18,7 @@ package com.remoteyourcam.usb.ptp;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -27,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import android.graphics.Bitmap;
 import android.os.Handler;
@@ -46,6 +48,8 @@ import com.remoteyourcam.usb.ptp.commands.ProgressCommand;
 import com.remoteyourcam.usb.ptp.commands.RetrieveImageAction;
 import com.remoteyourcam.usb.ptp.commands.RetrieveImageInfoAction;
 import com.remoteyourcam.usb.ptp.commands.RetrieveObjectAction;
+import com.remoteyourcam.usb.ptp.commands.RetrieveObjectStreamAction;
+import com.remoteyourcam.usb.ptp.commands.StreamDataCommand;
 import com.remoteyourcam.usb.ptp.commands.RetrieveObjectInfoAction;
 import com.remoteyourcam.usb.ptp.commands.RetrievePictureAction;
 import com.remoteyourcam.usb.ptp.commands.SetDevicePropValueCommand;
@@ -565,6 +569,8 @@ public abstract class PtpCamera implements Camera {
             ByteBuffer b = smallIn;
             b.clear();
             command.encodeCommand(b);
+            final int requestCode = b.getShort(6) & 0xFFFF;
+            final int requestTransaction = b.getInt(8);
 
             int outLen = b.position();
 
@@ -586,7 +592,7 @@ public abstract class PtpCamera implements Camera {
                 }
             }
 
-            final long deadline = System.currentTimeMillis() + AppConfig.USB_TRANSFER_TIMEOUT;
+            long deadline = System.currentTimeMillis() + AppConfig.USB_TRANSFER_TIMEOUT;
             while (!command.hasResponseReceived() && !stop) {
                 int maxPacketSize = maxPacketInSize;
                 ByteBuffer in = smallIn;
@@ -604,6 +610,37 @@ public abstract class PtpCamera implements Camera {
                 int read = res;
                 int length = in.getInt();
                 int packetType = in.getShort() & 0xFFFF;
+                if (command instanceof StreamDataCommand
+                        && (in.getInt(8) != requestTransaction
+                        || (packetType == PtpConstants.Type.Data && (in.getShort(6) & 0xFFFF) != requestCode)
+                        || (packetType != PtpConstants.Type.Data && packetType != PtpConstants.Type.Response))) {
+                    onUsbError("Unexpected streaming PTP response");
+                    return;
+                }
+                long streamLength = Integer.toUnsignedLong(length);
+                if (packetType == PtpConstants.Type.Data && command instanceof StreamDataCommand sink) {
+                    if (streamLength < 12 || streamLength == 0xFFFFFFFFL || read > streamLength) {
+                        onUsbError("Invalid streaming PTP container: " + streamLength);
+                        return;
+                    }
+                    sink.beginData(streamLength - 12);
+                    sink.receiveData(in.array(), 12, read - 12);
+                    long streamed = read;
+                    while (streamed < streamLength && !stop) {
+                        int count = connection.bulkTransferIn(transferBuffer,
+                                (int) Math.min(bigInSize, streamLength - streamed), AppConfig.USB_TRANSFER_TIMEOUT);
+                        if (count <= 0) {
+                            onUsbError("Incomplete streaming PTP transfer: " + count);
+                            return;
+                        }
+                        sink.receiveData(transferBuffer, 0, count);
+                        streamed += count;
+                    }
+                    if (stop) return;
+                    sink.endData();
+                    deadline = System.currentTimeMillis() + AppConfig.USB_TRANSFER_TIMEOUT;
+                    continue;
+                }
                 if (length < 12 || length > 64 * 1024 * 1024 || read > length) {
                     onUsbError("Invalid or oversized PTP container: " + length);
                     return;
@@ -851,6 +888,13 @@ public abstract class PtpCamera implements Camera {
     @Override
     public void retrieveObject(RetrieveObjectListener listener, int objectHandle, TransferProgressListener progressListener) {
         queue.add(new RetrieveObjectAction(this, listener, objectHandle, progressListener));
+    }
+
+    @Override
+    public void retrieveObjectStream(RetrieveObjectStreamListener listener, int objectHandle,
+                                     OutputStream output, TransferProgressListener progress,
+                                     BooleanSupplier cancelled) {
+        queue.add(new RetrieveObjectStreamAction(this, listener, objectHandle, output, progress, cancelled));
     }
 
     @Override

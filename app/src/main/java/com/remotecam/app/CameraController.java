@@ -13,6 +13,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageDecoder;
 import android.hardware.usb.*;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -24,7 +25,7 @@ import com.remoteyourcam.usb.ptp.*;
 import com.remoteyourcam.usb.ptp.model.LiveViewData;
 import com.remoteyourcam.usb.ptp.model.ObjectInfo;
 
-import java.io.OutputStream;
+import java.io.*;
 import java.nio.ByteBuffer;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -35,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** Application-context session owner. All observable state is confined to the main thread. */
 final class CameraController implements Camera.CameraListener {
@@ -69,6 +71,13 @@ final class CameraController implements Camera.CameraListener {
         void onError(String message);
     }
 
+    interface VideoPreviewCallback {
+        void onProgress(CameraMediaEntry entry, long bytes, long total);
+        /** The caller must release this pinned file, even when its preview request is stale. */
+        void onLoaded(CameraMediaEntry entry, File file, long durationMillis);
+        void onError(CameraMediaEntry entry, String message);
+    }
+
     enum Status { DISCONNECTED, PERMISSION, CONNECTING, CONNECTED, ERROR }
 
     private static final long CAMERA_WAIT_SECONDS = 25L;
@@ -89,22 +98,27 @@ final class CameraController implements Camera.CameraListener {
     private final String permissionAction;
     private final NotificationManager notifications;
 
-    private int generation;
+    private volatile int generation;
     private int libraryGeneration;
     private int thumbnailGeneration;
-    private int downloadGeneration;
+    private volatile int downloadGeneration;
     private UsbDevice selected;
-    private PtpCamera camera;
+    private volatile PtpCamera camera;
     private Observer observer;
     private boolean foreground;
     private boolean framePending;
     private boolean liveRequested;
-    private boolean closed;
-    private boolean downloadActive;
+    private volatile boolean closed;
+    private volatile boolean downloadActive;
+    private final Object videoCacheLock = new Object();
+    private final Map<File, Integer> videoPins = new HashMap<>();
+    private File cachedVideo;
+    private String cachedVideoKey;
+    private final File videoCacheDirectory;
     private final Set<Integer> receivedHandles = new HashSet<>();
     private final Set<Integer> thumbnailRequests = new HashSet<>();
 
-    Status status = Status.DISCONNECTED;
+    volatile Status status = Status.DISCONNECTED;
     String message = "连接相机，开始创作";
     Bitmap frame;
     Bitmap lastPhoto;
@@ -171,6 +185,10 @@ final class CameraController implements Camera.CameraListener {
         usb = (UsbManager) this.context.getSystemService(Context.USB_SERVICE);
         notifications = (NotificationManager) this.context.getSystemService(Context.NOTIFICATION_SERVICE);
         permissionAction = this.context.getPackageName() + ".USB_PERMISSION";
+        videoCacheDirectory = new File(this.context.getCacheDir(), "camera-video");
+        // Dedicated disposable cache; never traverse or delete user-selected download directories.
+        File[] remnants = videoCacheDirectory.listFiles();
+        if (remnants != null) for (File file : remnants) if (file.isFile()) file.delete();
         createNotificationChannel();
 
         IntentFilter permission = new IntentFilter(permissionAction);
@@ -336,7 +354,7 @@ final class CameraController implements Camera.CameraListener {
                             for (int i = from; i < to; i++) {
                                 if (!validLibraryToken(token)) return;
                                 CameraMediaEntry item = retrieveMediaInfoSync(token, handles.get(i));
-                                if (item != null && isImageObject(item)) batch.add(item);
+                                if (item != null && (item.video || isImageObject(item))) batch.add(item);
                                 final int loaded = i + 1;
                                 post(() -> callback.onProgress(loaded, total));
                             }
@@ -390,6 +408,10 @@ final class CameraController implements Camera.CameraListener {
 
     void loadLargePreview(CameraMediaEntry entry, Size target, MediaPreviewCallback callback) {
         if (entry == null) return;
+        if (entry.video) {
+            post(() -> callback.onError(entry, "视频请使用播放按钮"));
+            return;
+        }
         if (!connected() || camera == null) {
             post(() -> callback.onError(entry, "相机未连接"));
             return;
@@ -413,6 +435,162 @@ final class CameraController implements Camera.CameraListener {
         });
     }
 
+    void loadVideoPreview(CameraMediaEntry entry, AtomicBoolean cancelled, VideoPreviewCallback callback) {
+        final int session = generation;
+        submitIo(PRIORITY_PREVIEW, () -> {
+            File temporary = null;
+            File ready = null;
+            boolean pinned = false;
+            try {
+                if (!entry.video) throw new IOException("该文件不是视频");
+                BooleanSupplier stopped = () -> cancelled.get() || session != generation || closed;
+                if (stopped.getAsBoolean()) return;
+                synchronized (videoCacheLock) {
+                    if (videoCacheKey(entry, session).equals(cachedVideoKey)
+                            && cachedVideo != null && cachedVideo.isFile()) ready = cachedVideo;
+                }
+                if (ready == null) {
+                    requireCamera();
+                    if (!videoCacheDirectory.isDirectory() && !videoCacheDirectory.mkdirs())
+                        throw new IOException("无法创建视频缓存目录");
+                    if (videoCacheDirectory.getUsableSpace() < entry.sizeBytes + 16 * 1024 * 1024L)
+                        throw new IOException("手机空间不足，无法缓存视频");
+                    temporary = File.createTempFile("video-", ".part", videoCacheDirectory);
+                    long[] lastUi = {0L};
+                    try (OutputStream output = new BufferedOutputStream(new FileOutputStream(temporary), 64 * 1024)) {
+                        retrieveStreamSync(entry, output, (handle, bytes, total) -> {
+                            long now = System.nanoTime();
+                            if (!stopped.getAsBoolean() && (bytes == total || now - lastUi[0] >= 150_000_000L)) {
+                                lastUi[0] = now;
+                                post(() -> callback.onProgress(entry, bytes, total));
+                            }
+                        }, stopped);
+                    }
+                    if (stopped.getAsBoolean()) return;
+                    String ext = entry.extension.isEmpty() ? "video" : entry.extension;
+                    ready = new File(videoCacheDirectory, temporary.getName().replace(".part", "." + ext));
+                    if (!temporary.renameTo(ready)) throw new IOException("无法完成视频缓存");
+                    temporary = null;
+                    synchronized (videoCacheLock) {
+                        File previous = cachedVideo;
+                        cachedVideo = ready;
+                        cachedVideoKey = videoCacheKey(entry, session);
+                        if (previous != null && !videoPins.containsKey(previous)) previous.delete();
+                    }
+                }
+                if (stopped.getAsBoolean()) return;
+                long duration = 0;
+                try (MediaMetadataRetriever metadata = new MediaMetadataRetriever()) {
+                    metadata.setDataSource(ready.getAbsolutePath());
+                    String value = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (value != null) duration = Long.parseLong(value);
+                    Bitmap frame = metadata.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 512, 512);
+                    if (frame != null) entry.thumbnail = prepareThumbnail(frame);
+                } catch (Exception ignored) {
+                    // Unsupported metadata / codec does not prevent caching or downloading the original.
+                }
+                if (stopped.getAsBoolean()) return;
+                synchronized (videoCacheLock) {
+                    videoPins.merge(ready, 1, Integer::sum);
+                    pinned = true;
+                }
+                File result = ready;
+                long finalDuration = duration;
+                post(() -> {
+                    if (cancelled.get() || session != generation || closed) releaseVideo(result);
+                    else callback.onLoaded(entry, result, finalDuration);
+                });
+            } catch (Exception e) {
+                if (!cancelled.get()) post(() -> callback.onError(entry,
+                        e.getMessage() == null ? "视频读取失败" : e.getMessage()));
+            } finally {
+                if (temporary != null) temporary.delete();
+                // Completed files belong to the cache; pinned files belong to the preview callback.
+                if (!pinned && ready != null) {
+                    synchronized (videoCacheLock) {
+                        if (!ready.equals(cachedVideo) && !videoPins.containsKey(ready)) ready.delete();
+                    }
+                }
+            }
+        });
+    }
+
+    void releaseVideo(File file) {
+        if (file == null) return;
+        synchronized (videoCacheLock) {
+            int remaining = videoPins.getOrDefault(file, 0) - 1;
+            if (remaining > 0) videoPins.put(file, remaining);
+            else {
+                videoPins.remove(file);
+                if (!file.equals(cachedVideo) || closed) file.delete();
+            }
+        }
+    }
+
+    private String videoCacheKey(CameraMediaEntry entry, int session) {
+        return session + ":" + entry.storageId + ":" + entry.handle + ":" + entry.sizeBytes
+                + ":" + entry.modificationDate;
+    }
+
+    private long retrieveStreamSync(CameraMediaEntry entry, OutputStream output,
+                                    Camera.TransferProgressListener progress, BooleanSupplier cancelled) throws Exception {
+        PtpCamera active = requireCamera();
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<Exception> error = new AtomicReference<>();
+        AtomicLong bytes = new AtomicLong();
+        AtomicLong lastProgress = new AtomicLong(System.nanoTime());
+        AtomicBoolean abort = new AtomicBoolean();
+        Object outputLock = new Object();
+        // On disconnect/timeout the USB worker can still be finishing a filesystem write.
+        // Gate all writes so returning from this method makes caller-owned stream cleanup safe.
+        OutputStream guardedOutput = new OutputStream() {
+            @Override public void write(int value) throws IOException {
+                synchronized (outputLock) {
+                    if (abort.get()) throw new IOException("传输已中止");
+                    output.write(value);
+                }
+            }
+            @Override public void write(byte[] data, int offset, int count) throws IOException {
+                synchronized (outputLock) {
+                    if (abort.get()) throw new IOException("传输已中止");
+                    output.write(data, offset, count);
+                }
+            }
+            @Override public void flush() throws IOException {
+                synchronized (outputLock) {
+                    if (abort.get()) throw new IOException("传输已中止");
+                    output.flush();
+                }
+            }
+        };
+        active.retrieveObjectStream((handle, info, count, failure) -> {
+            bytes.set(count);
+            error.set(failure);
+            latch.countDown();
+        }, entry.handle, guardedOutput, (handle, count, total) -> {
+            lastProgress.set(System.nanoTime());
+            if (progress != null) progress.onTransferProgress(handle, count, total);
+        }, () -> abort.get() || cancelled.getAsBoolean());
+        // USB bulk reads have their own 30s no-progress timeout. Allow response/queue overhead.
+        try {
+            while (!latch.await(1, TimeUnit.SECONDS)) {
+                if (!active.isSessionOpen() || System.nanoTime() - lastProgress.get() > 60_000_000_000L) {
+                    post(() -> { if (camera == active) fail("媒体传输中断或长时间无进展，请重新连接相机"); });
+                    throw new IOException("媒体传输中断或长时间无进展，请重新连接相机");
+                }
+            }
+        } finally {
+            if (latch.getCount() != 0) {
+                abort.set(true);
+                active.shutdownHard();
+                synchronized (outputLock) { /* Wait for the last in-flight write; future writes are rejected. */ }
+            }
+        }
+        if (error.get() != null) throw error.get();
+        if (cancelled.getAsBoolean()) throw new IOException("读取已取消");
+        return bytes.get();
+    }
+
     void downloadMedia(Uri treeUri, List<CameraMediaEntry> entries, DownloadCallback callback) {
         if (treeUri == null) {
             post(() -> callback.onError("请先选择下载目录"));
@@ -423,7 +601,7 @@ final class CameraController implements Camera.CameraListener {
             return;
         }
         if (entries == null || entries.isEmpty()) {
-            post(() -> callback.onError("请先选择要下载的照片"));
+            post(() -> callback.onError("请先选择要下载的媒体"));
             return;
         }
         final int token = ++downloadGeneration;
@@ -431,82 +609,114 @@ final class CameraController implements Camera.CameraListener {
         long totalBytes = 0L;
         for (CameraMediaEntry entry : entries) totalBytes += Math.max(0, entry.sizeBytes);
         final long finalTotalBytes = totalBytes;
+        final int session = generation;
         submitIo(PRIORITY_DOWNLOAD, () -> {
+            if (token != downloadGeneration) return;
             updateDownloadNotification("准备下载", "共 " + entries.size() + " 个文件");
-            post(() -> callback.onStarted(entries.size(), finalTotalBytes));
+            postDownload(token, () -> callback.onStarted(entries.size(), finalTotalBytes));
             int successCount = 0;
             long completedBytes = 0L;
             List<String> errors = new ArrayList<>();
             ContentResolver resolver = context.getContentResolver();
-            Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
-
             try {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
                 for (int i = 0; i < entries.size(); i++) {
                     if (token != downloadGeneration || !connected() || camera == null) return;
                     CameraMediaEntry entry = entries.get(i);
                     String displayName = displayName(entry);
                     final int index = i + 1;
-                    post(() -> callback.onFileStarted(index, entries.size(), displayName, Math.max(0, entry.sizeBytes), finalTotalBytes));
+                    postDownload(token, () -> callback.onFileStarted(index, entries.size(), displayName, Math.max(0, entry.sizeBytes), finalTotalBytes));
                     long fileBytes = Math.max(0, entry.sizeBytes);
                     long completedBeforeFile = completedBytes;
                     long[] throughput = {System.nanoTime(), 0L};
+                    long[] lastUi = {0L};
+                    Uri fileUri = null;
+                    File cached = null;
 
                     try {
-                        DownloadedObject object = retrieveObjectSync(entry.handle, (objectHandle, transferredBytes, totalObjectBytes) -> {
-                            long bps = speed(throughput, transferredBytes);
-                            long overall = completedBeforeFile + Math.min(transferredBytes, totalObjectBytes);
-                            post(() -> callback.onFileProgress(index, entries.size(), displayName,
-                                    transferredBytes, totalObjectBytes, overall, finalTotalBytes, bps, "从相机读取"));
-                            updateDownloadNotification("下载中", displayName + " · 读取 " + percent(transferredBytes, totalObjectBytes));
-                        });
-                        if (object == null || object.data == null) throw new IllegalStateException("无法下载 " + displayName);
-
-                        String fileName = sanitizeFilename(object.objectInfo != null ? object.objectInfo.filename : entry.filename, entry.handle, entry.extension);
-                        Uri fileUri = DocumentsContract.createDocument(resolver, parent, mimeTypeFor(entry), fileName);
+                        String fileName = sanitizeFilename(entry.filename, entry.handle, entry.extension);
+                        fileUri = DocumentsContract.createDocument(resolver, parent, mimeTypeFor(entry), fileName);
                         if (fileUri == null) throw new IllegalStateException("无法在下载目录中创建文件");
-
-                        throughput[0] = System.nanoTime();
-                        throughput[1] = 0L;
-                        try (OutputStream stream = resolver.openOutputStream(fileUri, "w")) {
-                            if (stream == null) throw new IllegalStateException("无法写入目标文件");
-                            byte[] data = object.data;
-                            int offset = 0;
-                            int chunkSize = Math.max(64 * 1024, Math.min(512 * 1024, data.length / 16 == 0 ? 64 * 1024 : data.length / 16));
-                            while (offset < data.length) {
-                                int count = Math.min(chunkSize, data.length - offset);
-                                stream.write(data, offset, count);
-                                offset += count;
-                                long bps = speed(throughput, offset);
-                                long overall = completedBeforeFile + offset;
-                                long finalOffset = offset;
-                                post(() -> callback.onFileProgress(index, entries.size(), fileName,
-                                        finalOffset, data.length, overall, finalTotalBytes, bps, "保存到手机"));
-                                updateDownloadNotification("下载中", fileName + " · 保存 " + percent(finalOffset, data.length));
+                        synchronized (videoCacheLock) {
+                            if (entry.video && videoCacheKey(entry, session).equals(cachedVideoKey)
+                                    && cachedVideo != null && cachedVideo.isFile()) {
+                                cached = cachedVideo;
+                                videoPins.merge(cached, 1, Integer::sum);
                             }
-                            stream.flush();
                         }
-
-                        completedBytes += object.data.length;
+                        final String stage = cached == null ? "从相机读取并保存" : "从缓存保存到手机";
+                        BooleanSupplier stopped = () -> token != downloadGeneration || session != generation || closed;
+                        Camera.TransferProgressListener progress = (handle, bytes, total) -> {
+                            long now = System.nanoTime();
+                            if (stopped.getAsBoolean() || (bytes != total && now - lastUi[0] < 150_000_000L)) return;
+                            lastUi[0] = now;
+                            long bps = speed(throughput, bytes);
+                            postDownload(token, () -> callback.onFileProgress(index, entries.size(), fileName,
+                                    bytes, total, completedBeforeFile + bytes, finalTotalBytes, bps, stage));
+                            updateDownloadNotification("下载中", fileName + " · " + percent(bytes, total));
+                        };
+                        long written;
+                        try (OutputStream raw = resolver.openOutputStream(fileUri, "w")) {
+                            if (raw == null) throw new IOException("无法写入目标文件");
+                            try (OutputStream output = new BufferedOutputStream(raw, 64 * 1024)) {
+                                if (cached == null) written = retrieveStreamSync(entry, output, progress, stopped);
+                                else {
+                                    written = 0L;
+                                    try (InputStream input = new BufferedInputStream(new FileInputStream(cached))) {
+                                        byte[] buffer = new byte[64 * 1024];
+                                        int count;
+                                        while ((count = input.read(buffer)) != -1) {
+                                            if (stopped.getAsBoolean()) throw new IOException("下载已取消");
+                                            output.write(buffer, 0, count);
+                                            written += count;
+                                            progress.onTransferProgress(entry.handle, written, cached.length());
+                                        }
+                                    }
+                                    output.flush();
+                                }
+                                if (stopped.getAsBoolean()) throw new IOException("下载已取消");
+                            }
+                        }
+                        completedBytes += written;
                         successCount++;
+                        fileUri = null; // Only complete files survive cleanup.
                     } catch (Exception e) {
                         errors.add(displayName + "： " + (e.getMessage() == null ? "下载失败" : e.getMessage()));
                         long failedOverall = completedBeforeFile;
-                        post(() -> callback.onFileProgress(index, entries.size(), displayName,
+                        postDownload(token, () -> callback.onFileProgress(index, entries.size(), displayName,
                                 0, fileBytes, failedOverall, finalTotalBytes, 0, "下载失败"));
+                    } finally {
+                        if (cached != null) releaseVideo(cached);
+                        if (fileUri != null) {
+                            try {
+                                if (!DocumentsContract.deleteDocument(resolver, fileUri))
+                                    errors.add(displayName + "：未完成文件清理失败");
+                            } catch (Exception e) {
+                                errors.add(displayName + "：未完成文件清理失败");
+                            }
+                        }
                     }
                 }
+            } catch (Exception e) {
+                errors.add(e.getMessage() == null ? "下载目录不可用" : e.getMessage());
             } finally {
-                downloadActive = false;
+                if (token == downloadGeneration) {
+                    downloadActive = false;
+                    cancelDownloadNotification();
+                }
             }
 
-            cancelDownloadNotification();
             int finalSuccess = successCount;
             long finalCompletedBytes = completedBytes;
-            post(() -> callback.onCompleted(finalSuccess, entries.size(), Math.max(finalCompletedBytes, finalTotalBytes), errors));
+            postDownload(token, () -> callback.onCompleted(finalSuccess, entries.size(), finalCompletedBytes, errors));
         });
     }
 
-    /** Stops the in-flight transfer; the queued loop exits on its next file boundary. */
+    private void postDownload(int token, Runnable callback) {
+        post(() -> { if (token == downloadGeneration) callback.run(); });
+    }
+
+    /** Stops saving immediately; the worker drains the current PTP transaction before reusing USB. */
     void cancelDownloads() {
         ++downloadGeneration;
         downloadActive = false;
@@ -518,7 +728,10 @@ final class CameraController implements Camera.CameraListener {
         ++libraryGeneration;
         ++thumbnailGeneration;
         ++downloadGeneration;
-        if (!downloadActive) main.removeCallbacksAndMessages(null);
+        main.removeCallbacks(captureTimeout);
+        main.removeCallbacks(focusTimeout);
+        main.removeCallbacks(liveTimeout);
+        main.removeCallbacks(nextFrame);
         if (camera != null) {
             PtpCamera previous = camera;
             previous.setListener(null);
@@ -539,13 +752,18 @@ final class CameraController implements Camera.CameraListener {
         status = Status.DISCONNECTED;
         message = "连接相机，开始创作";
         downloadActive = false;
+        synchronized (videoCacheLock) {
+            if (cachedVideo != null && !videoPins.containsKey(cachedVideo)) cachedVideo.delete();
+            cachedVideo = null;
+            cachedVideoKey = null;
+        }
         cancelDownloadNotification();
         notifyState();
     }
 
     void close() {
-        disconnect();
         closed = true;
+        disconnect();
         observer = null;
         context.unregisterReceiver(permissionReceiver);
         context.unregisterReceiver(deviceReceiver);
@@ -602,7 +820,7 @@ final class CameraController implements Camera.CameraListener {
         int width = info.imagePixWidth > 0 ? info.imagePixWidth : info.thumbPixWidth;
         int height = info.imagePixHeight > 0 ? info.imagePixHeight : info.thumbPixHeight;
         return new CameraMediaEntry(handleRef.handle, handleRef.storageId, info.objectFormat, handleRef.storageLabel,
-                filename, info.captureDate, info.modificationDate, info.objectCompressedSize, width, height,
+                filename, info.captureDate, info.modificationDate, Integer.toUnsignedLong(info.objectCompressedSize), width, height,
                 raw, extension, null);
     }
 
@@ -719,6 +937,15 @@ final class CameraController implements Camera.CameraListener {
     private static String mimeTypeFor(CameraMediaEntry entry) {
         String ext = entry.extension == null ? "" : entry.extension;
         return switch (ext) {
+            case "mp4", "m4v" -> "video/mp4";
+            case "mov" -> "video/quicktime";
+            case "avi" -> "video/x-msvideo";
+            case "mpeg", "mpg" -> "video/mpeg";
+            case "asf" -> "video/x-ms-asf";
+            case "wmv" -> "video/x-ms-wmv";
+            case "3gp" -> "video/3gpp";
+            case "mkv" -> "video/x-matroska";
+            case "mts", "m2ts" -> "video/mp2t";
             case "jpg", "jpeg" -> "image/jpeg";
             case "png" -> "image/png";
             case "tif", "tiff" -> "image/tiff";
@@ -731,7 +958,13 @@ final class CameraController implements Camera.CameraListener {
             case "orf" -> "image/x-olympus-orf";
             case "raf" -> "image/x-fuji-raf";
             case "rw2" -> "image/x-panasonic-rw2";
-            default -> "application/octet-stream";
+            default -> entry.video ? switch (entry.objectFormat) {
+                case PtpConstants.ObjectFormat.EosMOV -> "video/quicktime";
+                case PtpConstants.ObjectFormat.AVI -> "video/x-msvideo";
+                case PtpConstants.ObjectFormat.MPEG -> "video/mpeg";
+                case PtpConstants.ObjectFormat.ASF -> "video/x-ms-asf";
+                default -> "application/octet-stream";
+            } : "application/octet-stream";
         };
     }
 
@@ -793,6 +1026,8 @@ final class CameraController implements Camera.CameraListener {
     }
 
     private void updateDownloadNotification(String title, String text) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         PendingIntent pendingIntent = launch == null ? null : PendingIntent.getActivity(
                 context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -806,7 +1041,11 @@ final class CameraController implements Camera.CameraListener {
                 .setOngoing(true)
                 .setProgress(0, 0, true);
         if (pendingIntent != null) builder.setContentIntent(pendingIntent);
-        notifications.notify(DOWNLOAD_NOTIFICATION_ID, builder.build());
+        try {
+            notifications.notify(DOWNLOAD_NOTIFICATION_ID, builder.build());
+        } catch (SecurityException ignored) {
+            // Permission can be revoked during transfer; downloads and in-app progress continue.
+        }
     }
 
     private void cancelDownloadNotification() {

@@ -13,5 +13,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
-dependencies { implementation(project(":camera-core")) }
+dependencies {
+    implementation(project(":camera-core"))
+    testImplementation("junit:junit:4.13.2")
+}
