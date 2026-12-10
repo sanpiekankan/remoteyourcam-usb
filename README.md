@@ -56,6 +56,21 @@ If an individual card cannot be read, the library reports it and still loads rea
 Live polling shares its read budget across cards and corrects media with an unknown card
 once the camera lists it under a specific storage.
 
+Use **Filter / Sort** next to the card selector to show photos or videos, choose one or
+more capture dates (including unknown dates), filter photo star ratings, or sort capture
+time and ratings in either direction. Dates come from all loaded media in the selected
+storage scope, independently of other filters. Unknown dates and ratings sort last.
+The filter is a bottom-aligned dialog in portrait and a scrollable dialog in landscape.
+Applied filters survive rotation. Selection and preview navigation operate on the filtered items.
+
+Rating operations read photo metadata on demand in the background. Cameras must advertise
+PTP `GetPartialObject`; each read is limited to the first 128 KiB without falling back to
+a full-image download. The app looks for EXIF `Rating`/`RatingPercent` and XMP `Rating`
+in supported JPEG, TIFF-based RAW and CR3 metadata. An explicit zero is unrated; a missing
+or inaccessible tag is unknown. A readable JPEG rating takes precedence over its paired
+RAW rating. Refreshing rereads ratings when needed. Real-camera and format coverage has
+not yet been verified; compare camera-rated originals against ExifTool when qualifying a model.
+
 The navigation bar below the grid shows the visible item range and provides one-tap jumps
 to the top or bottom of the currently loaded list, without scrolling through intermediate
 thumbnails. Unavailable directions are disabled, including when the list is empty or fits

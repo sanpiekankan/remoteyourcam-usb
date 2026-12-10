@@ -41,6 +41,7 @@ import com.remoteyourcam.usb.ptp.commands.Command;
 import com.remoteyourcam.usb.ptp.commands.GetDeviceInfoCommand;
 import com.remoteyourcam.usb.ptp.commands.GetDevicePropValueCommand;
 import com.remoteyourcam.usb.ptp.commands.GetObjectHandlesCommand;
+import com.remoteyourcam.usb.ptp.commands.GetObjectPrefixCommand;
 import com.remoteyourcam.usb.ptp.commands.GetStorageInfosAction;
 import com.remoteyourcam.usb.ptp.commands.InitiateCaptureCommand;
 import com.remoteyourcam.usb.ptp.commands.OpenSessionCommand;
@@ -619,7 +620,8 @@ public abstract class PtpCamera implements Camera {
                 }
                 long streamLength = Integer.toUnsignedLong(length);
                 if (packetType == PtpConstants.Type.Data && command instanceof StreamDataCommand sink) {
-                    if (streamLength < 12 || streamLength == 0xFFFFFFFFL || read > streamLength) {
+                    if (streamLength < 12 || streamLength == 0xFFFFFFFFL || read > streamLength
+                            || streamLength - 12 > sink.maxPayloadBytes()) {
                         onUsbError("Invalid streaming PTP container: " + streamLength);
                         return;
                     }
@@ -895,6 +897,18 @@ public abstract class PtpCamera implements Camera {
                                      OutputStream output, TransferProgressListener progress,
                                      BooleanSupplier cancelled) {
         queue.add(new RetrieveObjectStreamAction(this, listener, objectHandle, output, progress, cancelled));
+    }
+
+    public boolean supportsObjectPrefix() {
+        DeviceInfo info = deviceInfo;
+        if (info == null) return false;
+        for (int operation : info.operationsSupported)
+            if (operation == PtpConstants.Operation.GetPartialObject) return true;
+        return false;
+    }
+
+    public void retrieveObjectPrefix(int objectHandle, int limit, GetObjectPrefixCommand.Listener listener) {
+        queue.add(new GetObjectPrefixCommand(this, objectHandle, limit, listener));
     }
 
     @Override

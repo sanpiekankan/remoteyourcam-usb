@@ -84,6 +84,14 @@ final class CameraAlbumItem {
     boolean hasJpeg() { return jpegAsset() != null; }
     boolean isVideo() { return cover() != null && cover().video; }
 
+    int photoRating() {
+        for (CameraMediaEntry asset : assets) {
+            Integer rating = asset.photoRating;
+            if (!asset.video && rating != null && rating != PhotoRating.UNKNOWN) return rating;
+        }
+        return PhotoRating.UNKNOWN;
+    }
+
     String title() {
         CameraMediaEntry cover = cover();
         return cover == null ? "未命名照片" : cover.stem().toUpperCase(Locale.ROOT);

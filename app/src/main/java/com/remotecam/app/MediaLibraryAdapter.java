@@ -146,7 +146,8 @@ final class MediaLibraryAdapter extends BaseAdapter {
             if (thumbnailRequester != null) thumbnailRequester.request(item);
         }
 
-        holder.badge.setText(item.badge());
+        int rating = item.photoRating();
+        holder.badge.setText(rating > 0 ? item.badge() + " · ★" + rating : item.badge());
         boolean raw = item.hasRaw();
         holder.badge.setBackgroundColor(raw ? (item.hasJpeg() ? 0xFF5D9DFF : 0xFFE7A65A) : accentColor);
         holder.badge.setTextColor(raw ? 0xFF0D1117 : onAccentColor);

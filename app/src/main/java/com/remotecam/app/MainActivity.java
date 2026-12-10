@@ -23,6 +23,7 @@ import com.remoteyourcam.usb.ptp.Camera;
 
 import java.io.OutputStream;
 import java.io.File;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -51,8 +52,15 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private LinearLayout libraryOverlay;
     private TextView libraryStatus, librarySelection, libraryFolder, libraryPosition;
     private Button libraryRefresh, libraryClose, librarySelectAll, libraryClear, libraryDownloadSelected,
-            libraryChooseFolder, libraryScrollTop, libraryScrollBottom, libraryStorageButton;
+            libraryChooseFolder, libraryScrollTop, libraryScrollBottom, libraryStorageButton, libraryFilterButton;
     private final MediaLibraryStorage libraryStorage = new MediaLibraryStorage();
+    private MediaLibraryFilter libraryFilter = MediaLibraryFilter.DEFAULT;
+    private Map<LocalDate, Integer> libraryDates = Collections.emptyMap();
+    private Integer restoredLibraryStorageId;
+    private int libraryUndated;
+    private boolean reconcileFilterDates;
+    private AtomicBoolean ratingBatchCancellation;
+    private String libraryRatingError;
     private boolean libraryLoading;
     private String libraryLoadError;
     private int libraryLoadToken;
@@ -101,12 +109,27 @@ public final class MainActivity extends Activity implements CameraController.Obs
         Object retained = getLastNonConfigurationInstance();
         controller = retained instanceof CameraController ? (CameraController) retained : new CameraController(this);
         controller.setNewMediaListener(this::onLiveMediaAdded);
+        if (state != null) {
+            long[] savedDates = state.getLongArray("libraryFilterDates");
+            if (savedDates != null) {
+                Set<LocalDate> days = new HashSet<>();
+                for (long date : savedDates) days.add(LocalDate.ofEpochDay(date));
+                libraryFilter = new MediaLibraryFilter(
+                        MediaLibraryFilter.Type.valueOf(state.getString("libraryFilterType", "ALL")),
+                        days, state.getBoolean("libraryFilterUnknownDate"),
+                        MediaLibraryFilter.Star.valueOf(state.getString("libraryFilterStars", "ALL")),
+                        MediaLibraryFilter.Sort.valueOf(state.getString("libraryFilterSort", "NEWEST")));
+            }
+            if (retained != null && state.containsKey("libraryStorageId"))
+                restoredLibraryStorageId = state.getInt("libraryStorageId");
+        }
         grid = getPreferences(MODE_PRIVATE).getBoolean("grid", false);
         String storedFolder = getPreferences(MODE_PRIVATE).getString("download_tree_uri", null);
         if (storedFolder != null) downloadFolderUri = Uri.parse(storedFolder);
         buildWorkspace();
         controller.observe(this);
         if (retained == null) handleUsbIntent(getIntent());
+        if (state != null && state.getBoolean("libraryOpen") && controller.connected()) openLibrary();
     }
 
     private void buildWorkspace() {
@@ -431,8 +454,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryStorageButton.setSingleLine(true);
         libraryStorageButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         libraryStorageButton.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        overlay.addView(libraryStorageButton, spaced(-1, dp(48), 4));
+        LinearLayout scopeRow = row();
+        scopeRow.addView(libraryStorageButton, new LinearLayout.LayoutParams(0, dp(48), 1));
+        libraryFilterButton = button("筛选 / 排序", false, v -> showLibraryFilters());
+        scopeRow.addView(libraryFilterButton, new LinearLayout.LayoutParams(-2, dp(48)));
+        overlay.addView(scopeRow, spaced(-1, dp(48), 4));
         updateLibraryStorageButton();
+        updateLibraryFilterButton();
 
         libraryStatus = text("从相机读取媒体列表…", 12, color(R.attr.appMuted));
         librarySelection = text("点击预览照片或视频 · 长按下载", 12, color(R.attr.appMuted));
@@ -990,6 +1018,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 ++libraryLoadToken;
                 libraryLoading = false;
                 libraryStorage.reset();
+                libraryFilter = MediaLibraryFilter.DEFAULT;
+                reconcileFilterDates = false;
+                libraryRatingError = null;
                 libraryEntries.clear();
                 resetLibraryView();
                 libraryStatus.setText("相机连接已断开，请重新连接后读取存储卡");
@@ -1124,12 +1155,26 @@ public final class MainActivity extends Activity implements CameraController.Obs
             updateLibraryButtons();
             prefetchVisibleThumbnails(libraryGrid.getFirstVisiblePosition(), libraryGrid.getChildCount());
             controller.setLiveFeed(true);
+            if (libraryFilter.usesRating()) applyLibrarySnapshot(libraryEntries, true);
         }
     }
 
     private void closeLibrary() {
+        cancelRatingBatch();
         libraryOverlay.setVisibility(View.GONE);
         controller.setLiveFeed(false);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("libraryOpen", libraryOverlay.getVisibility() == View.VISIBLE);
+        Integer storageId = libraryStorage.selectedId() != null ? libraryStorage.selectedId() : restoredLibraryStorageId;
+        if (storageId != null) state.putInt("libraryStorageId", storageId);
+        state.putString("libraryFilterType", libraryFilter.type().name());
+        state.putLongArray("libraryFilterDates", libraryFilter.days().stream().mapToLong(LocalDate::toEpochDay).toArray());
+        state.putBoolean("libraryFilterUnknownDate", libraryFilter.unknownDay());
+        state.putString("libraryFilterStars", libraryFilter.stars().name());
+        state.putString("libraryFilterSort", libraryFilter.sort().name());
     }
 
     private void chooseLibraryStorage() {
@@ -1152,6 +1197,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private void switchLibraryStorage(Integer id) {
         if (!libraryStorage.select(id)) return;
+        reconcileFilterDates = true;
         resetLibraryView();
         updateLibraryStorageButton();
         applyLibrarySnapshot(new ArrayList<>(libraryEntries), !libraryLoading);
@@ -1165,8 +1211,51 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryStorageButton.setEnabled(controller.connected());
     }
 
+    private void showLibraryFilters() {
+        new MediaLibraryFilterDialog(this, libraryFilter, libraryDates, libraryUndated,
+                controller.canReadPhotoRatings(), libraryLoading, filter -> {
+            if (!controller.connected() || filter.equals(libraryFilter)) return;
+            libraryFilter = filter;
+            resetLibraryView();
+            updateLibraryFilterButton();
+            applyLibrarySnapshot(libraryEntries, !libraryLoading);
+        }).show();
+    }
+
+    private void updateLibraryFilterButton() {
+        if (libraryFilterButton == null) return;
+        int count = libraryFilter.conditions();
+        String label = count == 0 ? "筛选 / 排序" : "筛选 · " + count;
+        libraryFilterButton.setText(label);
+        libraryFilterButton.setContentDescription(count == 0 ? label : "筛选与排序，已启用 " + count + " 项条件");
+        libraryFilterButton.setEnabled(controller.connected());
+    }
+
+    private void cancelRatingBatch() {
+        if (ratingBatchCancellation == null) return;
+        ratingBatchCancellation.set(true);
+        ratingBatchCancellation = null;
+    }
+
+    private void requestRatingBatch(List<CameraMediaEntry> batch) {
+        if (ratingBatchCancellation != null || libraryLoading || libraryRatingError != null
+                || !resumed || libraryOverlay.getVisibility() != View.VISIBLE || batch.isEmpty()
+                || !controller.canReadPhotoRatings()) return;
+        AtomicBoolean cancellation = new AtomicBoolean();
+        ratingBatchCancellation = cancellation;
+        controller.loadPhotoRatings(batch, cancellation::get, error -> {
+            if (ratingBatchCancellation != cancellation) return;
+            ratingBatchCancellation = null;
+            libraryRatingError = error;
+            applyLibrarySnapshot(libraryEntries, !libraryLoading);
+        });
+    }
+
     private void resetLibraryView() {
         ++libraryMergeToken;
+        cancelRatingBatch();
+        libraryDates = Collections.emptyMap();
+        libraryUndated = 0;
         libraryGrid.smoothScrollBy(0, 0);
         libraryItems.clear();
         selectedAlbumIds.clear();
@@ -1229,6 +1318,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
         ++libraryMergeToken;
         libraryLoading = true;
         libraryLoadError = null;
+        libraryRatingError = null;
+        cancelRatingBatch();
         controller.setLiveFeed(false);
         // 已有缓存时走增量同步：保留当前列表，只读取相机里新增的对象。
         boolean incremental = !forceFull && controller.hasMediaCache() && !libraryEntries.isEmpty();
@@ -1250,8 +1341,15 @@ public final class MainActivity extends Activity implements CameraController.Obs
             @Override public void onStorages(Map<Integer, String> storages, List<String> warnings) {
                 if (loadToken != libraryLoadToken) return;
                 boolean removedSelection = libraryStorage.update(storages);
+                if (restoredLibraryStorageId != null) {
+                    if (storages.containsKey(restoredLibraryStorageId)) libraryStorage.select(restoredLibraryStorageId);
+                    else removedSelection = true;
+                    restoredLibraryStorageId = null;
+                    reconcileFilterDates = true;
+                }
                 boolean removedEntries = libraryEntries.removeIf(entry -> !storages.containsKey(entry.storageId));
                 if (removedSelection) {
+                    reconcileFilterDates = true;
                     resetLibraryView();
                 }
                 if (removedSelection || !warnings.isEmpty()) {
@@ -1316,18 +1414,50 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryEntries.clear();
         libraryEntries.addAll(allEntries);
         final List<CameraMediaEntry> snapshot = libraryStorage.filter(allEntries);
+        final MediaLibraryFilter selected = libraryFilter;
+        final boolean pruneDates = finalBatch && reconcileFilterDates;
         exports.execute(() -> {
             final List<CameraAlbumItem> merged = CameraAlbumItem.mergePairs(snapshot);
+            Map<LocalDate, Integer> dates = new HashMap<>();
+            int undated = 0;
+            for (CameraAlbumItem item : merged) {
+                if (item.day == null) undated++;
+                else dates.merge(item.day, 1, Integer::sum);
+            }
+            final int missingDates = undated;
+            MediaLibraryFilter filter = pruneDates ? selected.availableDates(dates.keySet(), missingDates > 0) : selected;
+            List<CameraAlbumItem> visible = filter.apply(merged);
+            List<CameraMediaEntry> ratings = filter.nextRatingBatch(merged, 4);
             runOnUiThread(() -> {
                 if (token != libraryMergeToken) return;
+                libraryDates = dates;
+                libraryUndated = missingDates;
+                if (pruneDates) {
+                    reconcileFilterDates = false;
+                    if (!filter.equals(selected)) {
+                        libraryFilter = filter;
+                        Toast.makeText(this, "已移除当前存储范围内不可用的日期条件", Toast.LENGTH_SHORT).show();
+                    }
+                }
                 libraryItems.clear();
-                libraryItems.addAll(merged);
-                selectedAlbumIds.retainAll(merged.stream().map(item -> item.id).collect(Collectors.toSet()));
+                libraryItems.addAll(visible);
+                selectedAlbumIds.retainAll(visible.stream().map(item -> item.id).collect(Collectors.toSet()));
                 libraryAdapter.replace(libraryItems);
+                requestRatingBatch(ratings);
                 if (libraryLoadError == null && activeDownloadTask == null) {
-                    if (focusHandle >= 0) libraryStatus.setText("新照片已加入 · 共 " + libraryItems.size() + " 组 / "
-                            + snapshot.size() + " 个文件");
-                    else libraryStatus.setText(libraryItems.isEmpty()
+                    if (filter.conditions() > 0) {
+                        String status = "显示 " + visible.size() + " / " + merged.size() + " 项";
+                        if (libraryLoading) status += " · 正在读取媒体";
+                        if (filter.usesRating()) {
+                            if (libraryRatingError != null) status += " · " + libraryRatingError;
+                            else if (!controller.canReadPhotoRatings()) status += " · 相机不支持分段读取星标";
+                            else if (ratingBatchCancellation != null || !ratings.isEmpty()) status += " · 正在读取照片星标";
+                        }
+                        if (visible.isEmpty()) status += " · 暂无符合条件的媒体";
+                        libraryStatus.setText(status);
+                    } else if (focusHandle >= 0) {
+                        libraryStatus.setText("新照片已加入 · 共 " + visible.size() + " 组 / " + snapshot.size() + " 个文件");
+                    } else libraryStatus.setText(libraryItems.isEmpty()
                             ? (finalBatch
                             ? (libraryStorage.available().isEmpty() ? "未检测到可用存储卡，请插卡后刷新"
                             : "当前存储卡中没有可浏览的照片或视频") : "正在从相机读取媒体元数据…")
@@ -1337,10 +1467,17 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 }
                 prefetchVisibleThumbnails(libraryGrid.getFirstVisiblePosition(), libraryGrid.getChildCount());
                 if (focusHandle >= 0) {
-                    for (CameraAlbumItem item : libraryItems) {
-                        for (CameraMediaEntry asset : item.assets) {
-                            if (asset.handle == focusHandle) { requestThumbnailForItem(item); break; }
+                    for (CameraAlbumItem item : visible) {
+                        if (item.assets.stream().noneMatch(asset -> asset.handle == focusHandle)) continue;
+                        requestThumbnailForItem(item);
+                        if (libraryOverlay.getVisibility() == View.VISIBLE && !libraryGrid.canScrollVertically(-1)) {
+                            libraryGrid.setSelection(0);
+                            clearNewPhotoBadge();
+                        } else {
+                            newPhotoCount++;
+                            updateNewPhotoBadge();
                         }
+                        break;
                     }
                 }
                 updateLibrarySelectionUi();
@@ -1389,16 +1526,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         controller.applyCapturedThumbnail(entry);          // 用拍摄回调带回的位图做即时缩略图
         libraryEntries.add(entry);
         if (!libraryStorage.includes(entry)) return;
-        applyLibrarySnapshot(libraryEntries, false, entry.handle);
-
-        boolean atTop = libraryOverlay.getVisibility() == View.VISIBLE && libraryGrid.getFirstVisiblePosition() <= 1;
-        if (atTop) {
-            libraryGrid.setSelection(0);
-            newPhotoCount = 0;
-        } else {
-            newPhotoCount++;
-        }
-        updateNewPhotoBadge();
+        applyLibrarySnapshot(libraryEntries, !libraryLoading, entry.handle);
     }
 
     private void updateNewPhotoBadge() {
@@ -1439,6 +1567,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         boolean hasEntries = !libraryItems.isEmpty();
         if (libraryRefresh != null) libraryRefresh.setEnabled(connected && !libraryLoading);
         updateLibraryStorageButton();
+        updateLibraryFilterButton();
         if (librarySelectAll != null) librarySelectAll.setEnabled(hasEntries);
         if (libraryClear != null) libraryClear.setEnabled(!selectedAlbumIds.isEmpty());
         if (libraryDownloadSelected != null) libraryDownloadSelected.setEnabled(connected && !selectedAlbumIds.isEmpty());
@@ -1671,11 +1800,15 @@ public final class MainActivity extends Activity implements CameraController.Obs
         resumed = true;
         controller.setForeground(true);
         controller.observe(this);
-        if (libraryOverlay != null && libraryOverlay.getVisibility() == View.VISIBLE) controller.setLiveFeed(true);
+        if (libraryOverlay != null && libraryOverlay.getVisibility() == View.VISIBLE) {
+            controller.setLiveFeed(true);
+            if (libraryFilter.usesRating()) applyLibrarySnapshot(libraryEntries, !libraryLoading);
+        }
     }
 
     @Override protected void onPause() {
         resumed = false;
+        cancelRatingBatch();
         if (viewerVideo != null && viewerVideo.isPlaying()) {
             viewerVideo.pause();
             viewerPlay.setText("继续播放");
@@ -1694,6 +1827,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     @Override public Object onRetainNonConfigurationInstance() { controller.observe(null); return controller; }
 
     @Override protected void onDestroy() {
+        cancelRatingBatch();
         ++libraryLoadToken;
         ++libraryMergeToken;
         stopViewerVideo();

@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Application-context session owner. All observable state is confined to the main thread. */
 final class CameraController implements Camera.CameraListener {
@@ -100,6 +101,8 @@ final class CameraController implements Camera.CameraListener {
     private static final int PRIORITY_PREVIEW = 1;
     private static final int PRIORITY_LIBRARY = 3;
     private static final int PRIORITY_DOWNLOAD = 4;
+    private static final int PRIORITY_RATING = 5;
+    private static final int RATING_PREFIX_BYTES = 128 * 1024;
 
     private final Context context;
     private final UsbManager usb;
@@ -457,6 +460,9 @@ final class CameraController implements Camera.CameraListener {
             return;
         }
         if (forceFull) clearMediaCache();
+        else synchronized (mediaCache) {
+            for (CameraMediaEntry entry : mediaCache) entry.photoRating = null;
+        }
         final int token = ++libraryGeneration;
         libraryScanning = true;
         submitIo(PRIORITY_LIBRARY, () -> {
@@ -559,6 +565,55 @@ final class CameraController implements Camera.CameraListener {
             mediaCache.add(entry);
             mediaByHandle.put(entry.handle, entry);
         }
+    }
+
+    boolean canReadPhotoRatings() {
+        PtpCamera active = camera;
+        return active != null && connected() && active.supportsObjectPrefix();
+    }
+
+    void loadPhotoRatings(List<CameraMediaEntry> batch, BooleanSupplier cancelled, Consumer<String> callback) {
+        final int session = generation;
+        final PtpCamera active = camera;
+        submitIo(PRIORITY_RATING, () -> {
+            String error = null;
+            try {
+                if (active == null || !active.supportsObjectPrefix())
+                    throw new IOException("当前相机不支持分段读取照片星标");
+                for (CameraMediaEntry entry : batch) {
+                    if (cancelled.getAsBoolean() || session != generation) return;
+                    int limit = entry.sizeBytes > 0 ? (int) Math.min(entry.sizeBytes, RATING_PREFIX_BYTES) : RATING_PREFIX_BYTES;
+                    CountDownLatch latch = new CountDownLatch(1);
+                    AtomicReference<byte[]> bytes = new AtomicReference<>();
+                    AtomicReference<IOException> failure = new AtomicReference<>();
+                    active.retrieveObjectPrefix(entry.handle, limit, (prefix, cause) -> {
+                        bytes.set(prefix);
+                        failure.set(cause);
+                        latch.countDown();
+                    });
+                    if (!latch.await(CAMERA_WAIT_SECONDS, TimeUnit.SECONDS))
+                        throw new IOException("读取照片星标超时");
+                    IOException unavailable = failure.get();
+                    if (unavailable != null)
+                        Log.w("CameraController", "无法读取照片 " + entry.handle + " 的星标", unavailable);
+                    int rating = unavailable == null ? PhotoRating.read(bytes.get()) : PhotoRating.UNKNOWN;
+                    synchronized (mediaCache) {
+                        if (cancelled.getAsBoolean() || session != generation) return;
+                        entry.photoRating = rating;
+                    }
+                }
+            } catch (IOException | IllegalStateException failure) {
+                Log.w("CameraController", "读取照片星标失败", failure);
+                error = "星标读取中断，请刷新后重试：" + failure.getMessage();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                error = "星标读取已中断，请刷新后重试";
+            }
+            String message = error;
+            post(() -> {
+                if (session == generation && !cancelled.getAsBoolean()) callback.accept(message);
+            });
+        });
     }
 
     void loadThumbnail(CameraMediaEntry entry, ThumbnailCallback callback) {

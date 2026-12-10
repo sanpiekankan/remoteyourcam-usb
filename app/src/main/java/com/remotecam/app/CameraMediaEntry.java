@@ -28,6 +28,7 @@ final class CameraMediaEntry {
     final boolean video;
     final String extension;
     Bitmap thumbnail;
+    volatile Integer photoRating;
 
     CameraMediaEntry(int handle, int storageId, int objectFormat, String storageLabel, String filename,
                      String captureDate, String modificationDate, long sizeBytes, int width, int height,
@@ -62,8 +63,17 @@ final class CameraMediaEntry {
 
     CameraMediaEntry withStorage(int id, String label) {
         if (storageId == id && java.util.Objects.equals(storageLabel, label)) return this;
-        return new CameraMediaEntry(handle, id, objectFormat, label, filename, captureDate,
+        CameraMediaEntry entry = new CameraMediaEntry(handle, id, objectFormat, label, filename, captureDate,
                 modificationDate, sizeBytes, width, height, raw, extension, thumbnail);
+        entry.photoRating = photoRating;
+        return entry;
+    }
+
+    boolean canReadPhotoRating() {
+        return !video && switch (extension) {
+            case "jpg", "jpeg", "tif", "tiff", "cr2", "cr3", "nef", "dng", "arw" -> true;
+            default -> false;
+        };
     }
 
     static boolean isVideoFormat(int format, String extension) {
