@@ -43,6 +43,19 @@ cover, then tap Play to cache the complete original over USB and play it inside 
 Missing camera thumbnails use a video placeholder and never trigger an automatic full transfer.
 Playback uses Android's system codecs; unsupported videos can still be downloaded unchanged.
 
+Use the storage-card selector above the grid to browse all cards (the default) or one
+camera-reported SD/CF/other card. Labels include the storage ID to distinguish cards with
+the same name; empty cards are also selectable. Switching filters the cached/incoming
+media immediately, resets selection and scroll position, and only shows live arrivals
+from the selected card. Existing queued downloads keep their original files.
+This changes the browsing scope, not the camera's capture/write destination.
+Choose **Refresh storage cards** in the selector (or refresh the library) after changing
+cards. If the selected card disappears, the library reports it and returns to all cards.
+The first visit enumerates the camera's cards even if a recent capture is already cached.
+If an individual card cannot be read, the library reports it and still loads readable cards.
+Live polling shares its read budget across cards and corrects media with an unknown card
+once the camera lists it under a specific storage.
+
 The navigation bar below the grid shows the visible item range and provides one-tap jumps
 to the top or bottom of the currently loaded list, without scrolling through intermediate
 thumbnails. Unavailable directions are disabled, including when the list is empty or fits
@@ -53,7 +66,7 @@ folder. A completed video preview cache is reused for downloads. Standard `GetOb
 length limits apply; unknown lengths and oversized objects are rejected rather than truncated.
 
 Validation: `gradlew :app:assembleDebug :app:testDebugUnitTest :camera-core:testDebugUnitTest`.
-Real-camera playback, large transfers and device/codec compatibility still require hardware
+Real-camera multi-card discovery, card changes, playback, large transfers and device/codec compatibility still require hardware
 validation; see `doc/VideoMedia.md`.
 
 ## Remote Your Cam OSS

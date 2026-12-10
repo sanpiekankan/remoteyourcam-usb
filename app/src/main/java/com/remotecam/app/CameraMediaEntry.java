@@ -11,6 +11,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Locale;
 
 final class CameraMediaEntry {
+    static final int UNKNOWN_STORAGE_ID = 0xffffffff;
     private static final DateTimeFormatter PTP_TIME = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss");
 
     final int handle;
@@ -49,6 +50,20 @@ final class CameraMediaEntry {
 
     String badge() {
         return video ? "视频 · " + formatName() : raw ? "RAW" : formatName();
+    }
+
+    boolean hasKnownStorage() {
+        return isKnownStorageId(storageId);
+    }
+
+    static boolean isKnownStorageId(int id) {
+        return id != 0 && id != UNKNOWN_STORAGE_ID;
+    }
+
+    CameraMediaEntry withStorage(int id, String label) {
+        if (storageId == id && java.util.Objects.equals(storageLabel, label)) return this;
+        return new CameraMediaEntry(handle, id, objectFormat, label, filename, captureDate,
+                modificationDate, sizeBytes, width, height, raw, extension, thumbnail);
     }
 
     static boolean isVideoFormat(int format, String extension) {

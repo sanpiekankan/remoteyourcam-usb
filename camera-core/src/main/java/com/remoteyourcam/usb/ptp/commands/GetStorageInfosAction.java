@@ -38,6 +38,7 @@ public class GetStorageInfosAction implements PtpAction {
         io.handleCommand(getStorageIds);
 
         if (getStorageIds.getResponseCode() != Response.Ok) {
+            listener.onStorageError("GetStorageIDs failed: 0x" + Integer.toHexString(getStorageIds.getResponseCode()));
             listener.onAllStoragesFound();
             return;
         }
@@ -45,19 +46,23 @@ public class GetStorageInfosAction implements PtpAction {
         int ids[] = getStorageIds.getStorageIds();
         for (int i = 0; i < ids.length; ++i) {
             int storageId = ids[i];
+            // A zero logical-storage number denotes an empty slot, not a readable card.
+            if ((storageId & 0xffff) == 0) continue;
             GetStorageInfoCommand c = new GetStorageInfoCommand(camera, storageId);
             io.handleCommand(c);
 
             if (c.getResponseCode() != Response.Ok) {
-                listener.onAllStoragesFound();
-                return;
+                listener.onStorageError(storageId, "GetStorageInfo 0x" + Integer.toHexString(storageId)
+                        + " failed: 0x" + Integer.toHexString(c.getResponseCode()));
+                continue;
             }
 
-            String label = c.getStorageInfo().volumeLabel.isEmpty() ? c.getStorageInfo().storageDescription : c
-                    .getStorageInfo().volumeLabel;
-            if (label == null || label.isEmpty()) {
-                label = "Storage " + i;
-            }
+            String description = c.getStorageInfo().storageDescription;
+            String volume = c.getStorageInfo().volumeLabel;
+            String label = description == null ? "" : description;
+            if (volume != null && !volume.isEmpty() && !volume.equals(label))
+                label = label.isEmpty() ? volume : label + " · " + volume;
+            if (label.isEmpty()) label = "Storage " + (i + 1);
             listener.onStorageFound(storageId, label);
         }
 

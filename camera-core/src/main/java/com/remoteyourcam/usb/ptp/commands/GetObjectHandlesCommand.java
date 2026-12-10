@@ -60,7 +60,8 @@ public class GetObjectHandlesCommand extends Command {
     public void exec(IO io) {
         io.handleCommand(this);
         if (getResponseCode() != Response.Ok) {
-            // error
+            listener.onStorageError("GetObjectHandles 0x" + Integer.toHexString(storageId)
+                    + " failed: 0x" + Integer.toHexString(getResponseCode()));
             listener.onImageHandlesRetrieved(new int[0]);
             return;
         }

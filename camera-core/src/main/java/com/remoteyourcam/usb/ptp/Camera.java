@@ -107,6 +107,10 @@ public interface Camera {
         void onAllStoragesFound();
 
         void onImageHandlesRetrieved(int[] handles);
+
+        default void onStorageError(String message) { }
+
+        default void onStorageError(int storageId, String message) { onStorageError(message); }
     }
 
     public interface RetrieveImageInfoListener {

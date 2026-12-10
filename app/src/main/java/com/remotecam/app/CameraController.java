@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.util.Size;
+import android.util.Log;
 
 import com.remoteyourcam.usb.ptp.*;
 import com.remoteyourcam.usb.ptp.model.LiveViewData;
@@ -44,6 +45,7 @@ final class CameraController implements Camera.CameraListener {
 
     interface MediaLibraryCallback {
         void onStarted();
+        default void onStorages(Map<Integer, String> storages, List<String> warnings) { }
         void onProgress(int loaded, int total);
         /** Incremental snapshot of everything loaded so far; posted while scanning continues. */
         default void onBatch(List<CameraMediaEntry> entries) { }
@@ -108,7 +110,7 @@ final class CameraController implements Camera.CameraListener {
     private final NotificationManager notifications;
 
     private volatile int generation;
-    private int libraryGeneration;
+    private volatile int libraryGeneration;
     private int thumbnailGeneration;
     private volatile int downloadGeneration;
     private UsbDevice selected;
@@ -129,8 +131,7 @@ final class CameraController implements Camera.CameraListener {
     private final Set<Integer> livePublishedHandles = new LinkedHashSet<>();
     private NewMediaListener newMediaListener;
     private int capturedHandle = -1;
-    private int defaultStorageId = 0xffffffff;
-    private String defaultStorageLabel = "相机存储";
+    private volatile Map<Integer, String> storageLabels = Collections.emptyMap();
 
     /** Metadata index cached for the session, so re-opening the gallery never re-reads every object. */
     private final List<CameraMediaEntry> mediaCache = new ArrayList<>();
@@ -138,6 +139,7 @@ final class CameraController implements Camera.CameraListener {
     /** Bounded LRU: keeps scrolling smooth without holding thousands of bitmaps. */
     private final LinkedHashMap<Integer, Bitmap> thumbnailCache = new LinkedHashMap<>(64, 0.75f, true);
     private boolean liveFeedEnabled;
+    private volatile int liveFeedGeneration;
     private volatile boolean libraryScanning;
 
     volatile Status status = Status.DISCONNECTED;
@@ -243,7 +245,9 @@ final class CameraController implements Camera.CameraListener {
 
     /** Starts / stops the live feed poller used while the gallery is on screen. */
     void setLiveFeed(boolean enabled) {
+        if (liveFeedEnabled == enabled) return;
         liveFeedEnabled = enabled;
+        ++liveFeedGeneration;
         main.removeCallbacks(livePoll);
         if (enabled) main.post(livePoll);
     }
@@ -257,39 +261,52 @@ final class CameraController implements Camera.CameraListener {
             if (!liveFeedEnabled || closed || !connected()) return;
             // Never race an in-flight scan: both would publish the same handles.
             if (downloadActive || libraryScanning) { main.postDelayed(this, LIVE_POLL_INTERVAL_MS); return; }
+            int poll = liveFeedGeneration;
             submitIo(PRIORITY_LIBRARY, () -> {
                 try {
-                    List<HandleRef> refs = readAllHandleRefs();
-                    int budget = 64;
-                    for (HandleRef ref : refs) {
-                        if (budget-- <= 0) break;
-                        synchronized (mediaCache) {
-                            if (mediaByHandle.containsKey(ref.handle)) continue;
-                        }
+                    if (poll != liveFeedGeneration || libraryScanning) return;
+                    StorageIndex index = readStorageIndex();
+                    if (!index.warnings.isEmpty()) Log.w("CameraController", String.join("；", index.warnings));
+                    List<HandleRef> candidates;
+                    synchronized (mediaCache) {
+                        candidates = liveCandidates(index.handles, mediaByHandle, 64);
+                    }
+                    for (HandleRef ref : candidates) {
+                        if (poll != liveFeedGeneration || libraryScanning) break;
                         publishObject(ref);
                     }
-                } catch (Exception ignored) {
-                    // Camera busy or momentarily unreachable: try again on the next tick.
+                } catch (Exception error) {
+                    Log.w("CameraController", "无法轮询存储卡，将稍后重试", error);
+                } finally {
+                    post(() -> {
+                        if (poll == liveFeedGeneration) main.postDelayed(this, LIVE_POLL_INTERVAL_MS);
+                    });
                 }
-                main.postDelayed(this, LIVE_POLL_INTERVAL_MS);
             });
         }
     };
 
     /** Reads one object's metadata, caches it and pushes it to the live feed. */
     private void publishObject(HandleRef ref) {
+        final int session = generation;
         try {
             if (!connected() || camera == null) return;
-            CameraMediaEntry entry = readMediaInfo(ref);
-            if (entry == null || !isImageObject(entry)) return;
-            boolean added;
+            CameraMediaEntry previous;
+            synchronized (mediaCache) { previous = mediaByHandle.get(ref.handle); }
+            if (previous != null && (previous.hasKnownStorage() || !CameraMediaEntry.isKnownStorageId(ref.storageId))) return;
+            CameraMediaEntry entry = previous == null ? readMediaInfo(ref) : ref.reconcile(previous);
+            if (entry == null || (!entry.video && !isImageObject(entry))) return;
             synchronized (mediaCache) {
-                added = mediaByHandle.putIfAbsent(entry.handle, entry) == null;
-                if (added) mediaCache.add(entry);
+                if (session != generation) return;
+                mediaByHandle.put(entry.handle, entry);
+                if (previous != null) mediaCache.remove(previous);
+                mediaCache.add(entry);
             }
-            if (!added) return;
-            post(() -> { if (newMediaListener != null) newMediaListener.onMediaAdded(entry); });
-        } catch (Exception ignored) {
+            post(() -> {
+                if (session == generation && newMediaListener != null) newMediaListener.onMediaAdded(entry);
+            });
+        } catch (Exception error) {
+            Log.w("CameraController", "无法读取直播媒体 " + ref.handle, error);
         }
     }
 
@@ -311,7 +328,11 @@ final class CameraController implements Camera.CameraListener {
                 livePublishedHandles.remove(first);
             }
         }
-        submitIo(PRIORITY_PREVIEW, () -> publishObject(new HandleRef(handle, defaultStorageId, defaultStorageLabel)));
+        final int session = generation;
+        submitIo(PRIORITY_PREVIEW, () -> {
+            if (session == generation && !libraryScanning)
+                publishObject(new HandleRef(handle, CameraMediaEntry.UNKNOWN_STORAGE_ID, "相机存储"));
+        });
     }
     Camera camera() { return camera; }
     boolean connected() { return status == Status.CONNECTED && camera != null && camera.isSessionOpen(); }
@@ -439,38 +460,34 @@ final class CameraController implements Camera.CameraListener {
         final int token = ++libraryGeneration;
         libraryScanning = true;
         submitIo(PRIORITY_LIBRARY, () -> {
-            post(callback::onStarted);
+            if (!validLibraryToken(token)) return;
+            postLibrary(token, callback::onStarted);
             try {
-                List<HandleRef> handles = readAllHandleRefs();
+                StorageIndex index = readStorageIndex();
                 if (!validLibraryToken(token)) return;
-                List<CameraMediaEntry> known;
-                synchronized (mediaCache) { known = new ArrayList<>(mediaCache); }
-                Set<Integer> cameraHandles = new HashSet<>();
-                for (HandleRef ref : handles) cameraHandles.add(ref.handle);
-
-                // Keep cached entries that are still on the card, drop the ones that disappeared.
+                postLibrary(token, () -> callback.onStorages(index.storages, index.warnings));
                 List<CameraMediaEntry> kept = new ArrayList<>();
-                for (CameraMediaEntry entry : known) if (cameraHandles.contains(entry.handle)) kept.add(entry);
-
                 List<HandleRef> missing = new ArrayList<>();
-                for (HandleRef ref : handles) {
-                    synchronized (mediaCache) {
-                        if (mediaByHandle.containsKey(ref.handle)) continue;
+                synchronized (mediaCache) {
+                    for (HandleRef ref : index.handles) {
+                        CameraMediaEntry cached = mediaByHandle.get(ref.handle);
+                        CameraMediaEntry entry = cached == null ? null : ref.reconcile(cached);
+                        if (entry == null) missing.add(ref);
+                        else kept.add(entry);
                     }
-                    missing.add(ref);
                 }
                 if (missing.isEmpty()) {
                     kept.sort(sortByNewest());
                     synchronized (mediaCache) { setMediaCacheLocked(kept); }
                     libraryScanning = false;
-                    post(() -> callback.onLoaded(new ArrayList<>(kept)));
+                    postLibrary(token, () -> callback.onLoaded(new ArrayList<>(kept)));
                     return;
                 }
                 readMetadataChunks(token, missing, kept, callback);
             } catch (Exception e) {
-                libraryScanning = false;
                 if (!validLibraryToken(token)) return;
-                post(() -> callback.onError(e.getMessage() == null ? "读取相机照片失败" : e.getMessage()));
+                libraryScanning = false;
+                postLibrary(token, () -> callback.onError(e.getMessage() == null ? "读取相机照片失败" : e.getMessage()));
             }
         });
     }
@@ -497,21 +514,22 @@ final class CameraController implements Camera.CameraListener {
                         CameraMediaEntry item = readMediaInfo(refs.get(i));
                         if (item != null && (item.video || isImageObject(item))) batch.add(item);
                         final int loaded = i + 1;
-                        post(() -> callback.onProgress(loaded, total));
+                        postLibrary(token, () -> callback.onProgress(loaded, total));
                     }
                     accumulated.addAll(batch);
-                    post(() -> callback.onBatch(new ArrayList<>(accumulated)));
+                    List<CameraMediaEntry> snapshot = new ArrayList<>(accumulated);
+                    postLibrary(token, () -> callback.onBatch(snapshot));
                     if (lastChunk) {
                         accumulated.sort(sortByNewest());
                         if (!validLibraryToken(token)) return;
                         synchronized (mediaCache) { setMediaCacheLocked(new ArrayList<>(accumulated)); }
                         libraryScanning = false;
-                        post(() -> callback.onLoaded(new ArrayList<>(accumulated)));
+                        postLibrary(token, () -> callback.onLoaded(new ArrayList<>(accumulated)));
                     }
                 } catch (Exception e) {
                     if (failed.compareAndSet(false, true) && validLibraryToken(token)) {
                         libraryScanning = false;
-                        post(() -> callback.onError(e.getMessage() == null ? "读取相机照片失败" : e.getMessage()));
+                        postLibrary(token, () -> callback.onError(e.getMessage() == null ? "读取相机照片失败" : e.getMessage()));
                     }
                 }
             });
@@ -520,8 +538,12 @@ final class CameraController implements Camera.CameraListener {
             accumulated.sort(sortByNewest());
             synchronized (mediaCache) { setMediaCacheLocked(new ArrayList<>(accumulated)); }
             libraryScanning = false;
-            post(() -> callback.onLoaded(new ArrayList<>(accumulated)));
+            postLibrary(token, () -> callback.onLoaded(new ArrayList<>(accumulated)));
         }
+    }
+
+    private void postLibrary(int token, Runnable callback) {
+        post(() -> { if (validLibraryToken(token)) callback.run(); });
     }
 
     private static Comparator<CameraMediaEntry> sortByNewest() {
@@ -917,6 +939,10 @@ final class CameraController implements Camera.CameraListener {
         receivedHandles.clear();
         thumbnailRequests.clear();
         livePublishedHandles.clear();
+        setLiveFeed(false);
+        libraryScanning = false;
+        clearMediaCache();
+        storageLabels = Collections.emptyMap();
         capturedHandle = -1;
         status = Status.DISCONNECTED;
         message = "连接相机，开始创作";
@@ -939,20 +965,22 @@ final class CameraController implements Camera.CameraListener {
         io.shutdown();
     }
 
-    private LinkedHashMap<Integer, String> readStorages() throws Exception {
+    private LinkedHashMap<Integer, String> readStorages(List<String> warnings) throws Exception {
         PtpCamera active = requireCamera();
+        int session = generation;
         CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> error = new AtomicReference<>();
         LinkedHashMap<Integer, String> storages = new LinkedHashMap<>();
         active.retrieveStorages(new Camera.StorageInfoListener() {
             @Override public void onStorageFound(int handle, String label) { storages.put(handle, label); }
             @Override public void onAllStoragesFound() { latch.countDown(); }
             @Override public void onImageHandlesRetrieved(int[] handles) { }
+            @Override public void onStorageError(String message) { error.set(message); }
+            @Override public void onStorageError(int id, String message) { warnings.add(message); }
         });
         await(latch, "读取相机存储信息超时");
-        if (storages.isEmpty()) storages.put(0xffffffff, "全部存储");
-        Map.Entry<Integer, String> first = storages.entrySet().iterator().next();
-        defaultStorageId = first.getKey();
-        defaultStorageLabel = first.getValue() == null || first.getValue().isEmpty() ? "相机存储" : first.getValue();
+        if (error.get() != null) throw new IOException("读取存储卡失败：" + error.get());
+        if (session != generation || active != camera) throw new IOException("相机连接已变更，请重新读取存储卡");
         return storages;
     }
 
@@ -960,6 +988,7 @@ final class CameraController implements Camera.CameraListener {
         PtpCamera active = requireCamera();
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<int[]> handles = new AtomicReference<>(new int[0]);
+        AtomicReference<String> error = new AtomicReference<>();
         active.retrieveImageHandles(new Camera.StorageInfoListener() {
             @Override public void onStorageFound(int handle, String label) { }
             @Override public void onAllStoragesFound() { }
@@ -967,20 +996,56 @@ final class CameraController implements Camera.CameraListener {
                 handles.set(values == null ? new int[0] : values);
                 latch.countDown();
             }
+            @Override public void onStorageError(String message) { error.set(message); }
         }, storageId, 0);
         await(latch, "读取照片列表超时");
+        if (error.get() != null) throw new IOException("读取存储卡媒体失败：" + error.get());
         return handles.get();
     }
 
-    /** Newest-first handle list across every storage, cheap enough for live polling. */
-    private List<HandleRef> readAllHandleRefs() throws Exception {
+    private StorageIndex readStorageIndex() throws Exception {
+        int session = generation;
+        List<String> warnings = new ArrayList<>();
+        Map<Integer, String> discovered = readStorages(warnings);
+        Map<Integer, String> readable = new LinkedHashMap<>();
         List<HandleRef> refs = new ArrayList<>();
-        for (Map.Entry<Integer, String> entry : readStorages().entrySet()) {
-            int[] values = readHandles(entry.getKey());
+        for (Map.Entry<Integer, String> entry : discovered.entrySet()) {
+            if (session != generation) throw new IOException("相机连接已变更，请重新读取存储卡");
+            int[] values;
+            try {
+                values = readHandles(entry.getKey());
+            } catch (IOException error) {
+                warnings.add(entry.getValue() + "：" + error.getMessage());
+                continue;
+            }
+            readable.put(entry.getKey(), entry.getValue());
             Arrays.sort(values);
             for (int i = values.length - 1; i >= 0; i--) refs.add(new HandleRef(values[i], entry.getKey(), entry.getValue()));
         }
-        return refs;
+        if (session != generation) throw new IOException("相机连接已变更，请重新读取存储卡");
+        storageLabels = Collections.unmodifiableMap(readable);
+        return new StorageIndex(storageLabels, refs, warnings);
+    }
+
+    static List<HandleRef> liveCandidates(List<HandleRef> refs, Map<Integer, CameraMediaEntry> known, int limit) {
+        Map<Integer, ArrayDeque<HandleRef>> byCard = new LinkedHashMap<>();
+        for (HandleRef ref : refs) {
+            CameraMediaEntry cached = known.get(ref.handle);
+            if (cached == null || !cached.hasKnownStorage()) {
+                ArrayDeque<HandleRef> card = byCard.computeIfAbsent(ref.storageId, ignored -> new ArrayDeque<>());
+                if (card.size() < limit) card.addLast(ref);
+            }
+        }
+        List<HandleRef> candidates = new ArrayList<>();
+        while (!byCard.isEmpty() && candidates.size() < limit) {
+            Iterator<ArrayDeque<HandleRef>> cards = byCard.values().iterator();
+            while (cards.hasNext() && candidates.size() < limit) {
+                ArrayDeque<HandleRef> card = cards.next();
+                candidates.add(card.removeFirst());
+                if (card.isEmpty()) cards.remove();
+            }
+        }
+        return candidates;
     }
 
     private CameraMediaEntry readMediaInfo(HandleRef handleRef) throws Exception {
@@ -994,12 +1059,21 @@ final class CameraController implements Camera.CameraListener {
         await(latch, "读取照片信息超时");
         ObjectInfo info = objectInfo.get();
         if (info == null) return null;
-        String filename = info.filename == null ? ("IMG_" + handleRef.handle) : info.filename;
+        return createMediaEntry(handleRef.handle, handleRef.storageId, handleRef.storageLabel, info, storageLabels);
+    }
+
+    static CameraMediaEntry createMediaEntry(int handle, int fallbackStorageId, String fallbackLabel,
+                                            ObjectInfo info, Map<Integer, String> labels) {
+        int storageId = CameraMediaEntry.isKnownStorageId(info.storageId) ? info.storageId : fallbackStorageId;
+        String label = labels.get(storageId);
+        if (label == null || label.isEmpty())
+            label = storageId == fallbackStorageId ? fallbackLabel : "存储卡 0x" + Integer.toHexString(storageId);
+        String filename = info.filename == null ? ("IMG_" + handle) : info.filename;
         String extension = extension(filename);
         boolean raw = isRawFormat(info.objectFormat, extension);
         int width = info.imagePixWidth > 0 ? info.imagePixWidth : info.thumbPixWidth;
         int height = info.imagePixHeight > 0 ? info.imagePixHeight : info.thumbPixHeight;
-        return new CameraMediaEntry(handleRef.handle, handleRef.storageId, info.objectFormat, handleRef.storageLabel,
+        return new CameraMediaEntry(handle, storageId, info.objectFormat, label,
                 filename, info.captureDate, info.modificationDate, Integer.toUnsignedLong(info.objectCompressedSize), width, height,
                 raw, extension, null);
     }
@@ -1388,6 +1462,12 @@ final class CameraController implements Camera.CameraListener {
                 || isRawFormat(format, "");
     }
 
-    private record HandleRef(int handle, int storageId, String storageLabel) { }
+    record HandleRef(int handle, int storageId, String storageLabel) {
+        CameraMediaEntry reconcile(CameraMediaEntry cached) {
+            if (cached.hasKnownStorage() && cached.storageId != storageId) return null;
+            return cached.withStorage(storageId, storageLabel);
+        }
+    }
+    private record StorageIndex(Map<Integer, String> storages, List<HandleRef> handles, List<String> warnings) { }
     private record DownloadedObject(int handle, ObjectInfo objectInfo, byte[] data) { }
 }
