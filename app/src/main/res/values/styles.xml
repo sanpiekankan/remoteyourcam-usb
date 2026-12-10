@@ -1,10 +1,74 @@
 <resources>
+    <attr name="appBackground" format="color" />
+    <attr name="appPanel" format="color" />
+    <attr name="appText" format="color" />
+    <attr name="appMuted" format="color" />
+    <attr name="appAccent" format="color" />
+    <attr name="appOnAccent" format="color" />
+    <attr name="appControl" format="color" />
+    <attr name="appControlDisabled" format="color" />
+    <attr name="appPrimaryDisabled" format="color" />
+    <attr name="appDisabledText" format="color" />
+    <attr name="appPreview" format="color" />
+    <attr name="appPreviewChrome" format="color" />
+    <attr name="appTile" format="color" />
+    <attr name="appSelection" format="color" />
+    <attr name="appWarning" format="color" />
+    <attr name="appError" format="color" />
+
     <style name="Theme.RemoteCam" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#5DE0BC</item>
+        <item name="android:colorAccent">?attr/appAccent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">#0D1117</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowBackground">?attr/appBackground</item>
+        <item name="android:statusBarColor">?attr/appBackground</item>
+        <item name="android:navigationBarColor">?attr/appBackground</item>
+        <item name="appBackground">#0D1117</item>
+        <item name="appPanel">#171E28</item>
+        <item name="appText">#E4EBF2</item>
+        <item name="appMuted">#A5B2C4</item>
+        <item name="appAccent">#5DE0BC</item>
+        <item name="appOnAccent">#0D1117</item>
+        <item name="appControl">#222D3C</item>
+        <item name="appControlDisabled">#222A35</item>
+        <item name="appPrimaryDisabled">#28433F</item>
+        <item name="appDisabledText">#A5B2C4</item>
+        <item name="appPreview">#080C11</item>
+        <item name="appPreviewChrome">#EA10161E</item>
+        <item name="appTile">#1B2430</item>
+        <item name="appSelection">#2E5DE0BC</item>
+        <item name="appWarning">#E7A65A</item>
+        <item name="appError">#FF9A8B</item>
+    </style>
+
+    <style name="Theme.RemoteCam.Light" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">?attr/appAccent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:windowBackground">?attr/appBackground</item>
+        <item name="android:statusBarColor">?attr/appBackground</item>
+        <item name="android:navigationBarColor">?attr/appBackground</item>
+        <item name="appBackground">#F5F8FA</item>
+        <item name="appPanel">#FFFFFF</item>
+        <item name="appText">#182431</item>
+        <item name="appMuted">#49596B</item>
+        <item name="appAccent">#006B55</item>
+        <item name="appOnAccent">#FFFFFF</item>
+        <item name="appControl">#E0E9F0</item>
+        <item name="appControlDisabled">#EDF1F4</item>
+        <item name="appPrimaryDisabled">#DBE8E4</item>
+        <item name="appDisabledText">#526374</item>
+        <item name="appPreview">#E7EEF3</item>
+        <item name="appPreviewChrome">#EDF5F8FA</item>
+        <item name="appTile">#E0E9F0</item>
+        <item name="appSelection">#29006B55</item>
+        <item name="appWarning">#824300</item>
+        <item name="appError">#A02C24</item>
     </style>
 </resources>

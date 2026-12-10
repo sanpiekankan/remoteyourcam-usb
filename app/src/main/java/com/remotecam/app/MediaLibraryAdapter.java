@@ -23,6 +23,7 @@ final class MediaLibraryAdapter extends BaseAdapter {
     }
 
     private final Context context;
+    private final int tileColor, placeholderColor, accentColor, onAccentColor, selectionColor;
     private final List<CameraAlbumItem> items = new ArrayList<>();
     private final Set<String> selectedIds = new HashSet<>();
     private ThumbnailRequester thumbnailRequester;
@@ -30,6 +31,11 @@ final class MediaLibraryAdapter extends BaseAdapter {
 
     MediaLibraryAdapter(Context context) {
         this.context = context;
+        tileColor = AppTheme.color(context, R.attr.appTile);
+        placeholderColor = AppTheme.color(context, R.attr.appMuted);
+        accentColor = AppTheme.color(context, R.attr.appAccent);
+        onAccentColor = AppTheme.color(context, R.attr.appOnAccent);
+        selectionColor = AppTheme.color(context, R.attr.appSelection);
     }
 
     /** Explicit square cell size computed from the measured grid width; 0 = let the cell self-measure. */
@@ -70,13 +76,13 @@ final class MediaLibraryAdapter extends BaseAdapter {
         if (convertView == null) {
             SquareCell root = new SquareCell(context);
             root.setLayoutParams(new AbsListView.LayoutParams(-1, -2));
-            root.setBackgroundColor(0xFF1B2430);
+            root.setBackgroundColor(tileColor);
             ImageView thumb = new ImageView(context);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
             root.addView(thumb, new FrameLayout.LayoutParams(-1, -1));
 
             TextView placeholder = new TextView(context);
-            placeholder.setTextColor(0xFF6E7B8C);
+            placeholder.setTextColor(placeholderColor);
             placeholder.setTextSize(11);
             placeholder.setGravity(Gravity.CENTER);
             root.addView(placeholder, new FrameLayout.LayoutParams(-1, -1));
@@ -91,7 +97,6 @@ final class MediaLibraryAdapter extends BaseAdapter {
 
             TextView badge = new TextView(context);
             badge.setTextSize(9);
-            badge.setTextColor(0xFF0D1117);
             badge.setTypeface(Typeface.DEFAULT_BOLD);
             badge.setPadding(dp(5), dp(2), dp(5), dp(2));
             FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
@@ -101,7 +106,7 @@ final class MediaLibraryAdapter extends BaseAdapter {
             TextView check = new TextView(context);
             check.setTextSize(11);
             check.setGravity(Gravity.CENTER);
-            check.setTextColor(0xFF0D1117);
+            check.setTextColor(onAccentColor);
             check.setTypeface(Typeface.DEFAULT_BOLD);
             int checkSize = dp(20);
             FrameLayout.LayoutParams checkParams = new FrameLayout.LayoutParams(checkSize, checkSize, Gravity.TOP | Gravity.END);
@@ -114,7 +119,7 @@ final class MediaLibraryAdapter extends BaseAdapter {
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             name.setPadding(dp(6), dp(3), dp(6), dp(3));
-            name.setBackgroundColor(0x77000000);
+            name.setBackgroundColor(0xCC000000);
             root.addView(name, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
             holder = new CellHolder(root, thumb, placeholder, play, badge, check, name);
@@ -142,16 +147,18 @@ final class MediaLibraryAdapter extends BaseAdapter {
         }
 
         holder.badge.setText(item.badge());
-        holder.badge.setBackgroundColor(item.hasRaw() && item.hasJpeg() ? 0xFF5D9DFF : item.hasRaw() ? 0xFFE7A65A : 0xFF5DE0BC);
+        boolean raw = item.hasRaw();
+        holder.badge.setBackgroundColor(raw ? (item.hasJpeg() ? 0xFF5D9DFF : 0xFFE7A65A) : accentColor);
+        holder.badge.setTextColor(raw ? 0xFF0D1117 : onAccentColor);
 
         boolean selected = selectedIds.contains(item.id);
         holder.check.setText(selected ? "✓" : "");
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(selected ? 0xFF5DE0BC : 0x55000000);
+        circle.setColor(selected ? accentColor : 0x55000000);
         if (!selected) circle.setStroke(dp(1), 0x88FFFFFF);
         holder.check.setBackground(circle);
-        holder.root.setForeground(selected ? new ColorDrawable(0x2E5DE0BC) : null);
+        holder.root.setForeground(selected ? new ColorDrawable(selectionColor) : null);
 
         CameraMediaEntry cover = item.cover();
         String time = cover == null ? "" : cover.timeLabel();

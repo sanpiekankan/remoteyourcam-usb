@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">LSMORE</string>
+    <string name="switch_to_light_theme">切换到浅色主题</string>
+    <string name="switch_to_dark_theme">切换到深色主题</string>
 </resources>

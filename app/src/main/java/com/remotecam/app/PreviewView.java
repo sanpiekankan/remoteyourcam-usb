@@ -12,6 +12,7 @@ final class PreviewView extends View {
     interface SwipeListener { void onSwipe(boolean next); }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final int backgroundColor, accentColor, titleColor, subtitleColor;
     private SwipeListener swipeListener;
     private final RectF imageRect = new RectF();
     private final ScaleGestureDetector scaleDetector;
@@ -27,6 +28,10 @@ final class PreviewView extends View {
 
     PreviewView(Context context) {
         super(context);
+        backgroundColor = AppTheme.color(context, R.attr.appPreview);
+        accentColor = AppTheme.color(context, R.attr.appAccent);
+        titleColor = AppTheme.color(context, R.attr.appText);
+        subtitleColor = AppTheme.color(context, R.attr.appMuted);
         setContentDescription("相机预览。实时取景时轻点设置焦点，照片预览支持双指缩放和双击复位");
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override public boolean onScale(ScaleGestureDetector detector) {
@@ -85,16 +90,16 @@ final class PreviewView extends View {
     }
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        canvas.drawColor(Color.rgb(8, 12, 17));
+        canvas.drawColor(backgroundColor);
         if (bitmap == null || bitmap.isRecycled()) {
             paint.setTextAlign(Paint.Align.CENTER);
-            paint.setColor(Color.rgb(93, 224, 188));
+            paint.setColor(accentColor);
             paint.setTextSize(42 * getResources().getDisplayMetrics().scaledDensity);
             canvas.drawText("◎", getWidth() / 2f, getHeight() / 2f - 30, paint);
-            paint.setColor(Color.rgb(228, 235, 242));
+            paint.setColor(titleColor);
             paint.setTextSize(16 * getResources().getDisplayMetrics().scaledDensity);
             canvas.drawText(title, getWidth() / 2f, getHeight() / 2f + 12, paint);
-            paint.setColor(Color.rgb(145, 157, 175));
+            paint.setColor(subtitleColor);
             paint.setTextSize(12 * getResources().getDisplayMetrics().scaledDensity);
             canvas.drawText(subtitle, getWidth() / 2f, getHeight() / 2f + 42, paint);
             return;

@@ -3,6 +3,7 @@ package com.remotecam.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Insets;
@@ -30,8 +31,6 @@ import java.util.stream.Collectors;
 
 /** Adaptive Android shooting workspace with USB-only remote library/download workflow. */
 public final class MainActivity extends Activity implements CameraController.Observer {
-    private static final int BG = 0xFF0D1117, PANEL = 0xFF171E28, TEXT = 0xFFE4EBF2;
-    private static final int MUTED = 0xFF919DAF, ACCENT = 0xFF5DE0BC;
     private static final int EXPORT_PREVIEW = 42;
     private static final int PICK_DOWNLOAD_FOLDER = 43;
     private static final int DOWNLOAD_NOTIFICATIONS = 44;
@@ -44,6 +43,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private boolean reviewing;
     private boolean grid;
     private boolean resumed;
+    private boolean lightTheme;
     private Bitmap exportBitmap;
     private final ExecutorService exports = Executors.newSingleThreadExecutor();
 
@@ -90,6 +90,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
     private ProgressBar downloadStripProgress;
 
     @Override protected void onCreate(Bundle state) {
+        lightTheme = AppTheme.isLight(this);
+        AppTheme.apply(this, lightTheme);
         super.onCreate(state);
         Object retained = getLastNonConfigurationInstance();
         controller = retained instanceof CameraController ? (CameraController) retained : new CameraController(this);
@@ -104,28 +106,17 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private void buildWorkspace() {
         LinearLayout workspaceRoot = column();
-        workspaceRoot.setBackgroundColor(BG);
+        int background = color(R.attr.appBackground);
+        workspaceRoot.setBackgroundColor(background);
         workspaceRoot.setPadding(dp(14), dp(10), dp(14), dp(10));
-        workspaceRoot.setOnApplyWindowInsetsListener((view, insets) -> {
-            int left, top, right, bottom;
-            if (Build.VERSION.SDK_INT >= 30) {
-                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                left = safe.left; top = safe.top; right = safe.right; bottom = safe.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-            }
-            view.setPadding(left + dp(14), top + dp(10), right + dp(14), bottom + dp(10));
-            return insets;
-        });
 
         // 顶部细栏：品牌居左，连接状态 + 连接按钮居右上
         LinearLayout topBar = row();
-        TextView brand = text("LSMORE", 18, TEXT);
+        TextView brand = text("LSMORE", 18, color(R.attr.appText));
         brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         brand.setLetterSpacing(0.16f);
         topBar.addView(brand, new LinearLayout.LayoutParams(0, dp(40), 1));
-        connectionState = text("● 未连接", 11, ACCENT);
+        connectionState = text("● 未连接", 11, color(R.attr.appAccent));
         connectionState.setPadding(dp(8), 0, dp(2), 0);
         topBar.addView(connectionState);
         connect = smallButton("连接相机", v -> chooseDevice());
@@ -139,7 +130,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         preview = new PreviewView(this);
         preview.setGrid(grid);
         preview.setFocusListener(controller::focusAt);
-        preview.setBackground(rounded(0xFF080C11, 18));
+        preview.setBackground(rounded(color(R.attr.appPreview), 18));
         preview.setClipToOutline(true);
         previewFrame.addView(preview, new FrameLayout.LayoutParams(-1, -1));
 
@@ -147,10 +138,10 @@ public final class MainActivity extends Activity implements CameraController.Obs
         LinearLayout deviceChip = new LinearLayout(this);
         deviceChip.setOrientation(LinearLayout.VERTICAL);
         deviceChip.setPadding(dp(10), dp(6), dp(10), dp(6));
-        deviceChip.setBackground(rounded(0x99000000, 12));
-        deviceName = text("连接你的相机", 12, TEXT);
+        deviceChip.setBackground(rounded(color(R.attr.appPreviewChrome), 12));
+        deviceName = text("连接你的相机", 12, color(R.attr.appText));
         deviceName.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        message = text("", 11, MUTED);
+        message = text("", 11, color(R.attr.appMuted));
         deviceChip.addView(deviceName);
         deviceChip.addView(message);
         FrameLayout.LayoutParams deviceParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
@@ -184,7 +175,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             mainRow.addView(previewFrame, previewParams);
 
             LinearLayout rail = column();
-            rail.setBackground(rounded(PANEL, 20));
+            rail.setBackground(rounded(color(R.attr.appPanel), 20));
             rail.setPadding(dp(12), dp(12), dp(12), dp(12));
 
             LinearLayout chipRow1 = row();
@@ -230,6 +221,17 @@ public final class MainActivity extends Activity implements CameraController.Obs
         }
 
         screenRoot = new FrameLayout(this);
+        screenRoot.setBackgroundColor(background);
+        screenRoot.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
         screenRoot.addView(workspaceRoot, new FrameLayout.LayoutParams(-1, -1));
         libraryOverlay = buildLibraryOverlay();
         libraryOverlay.setVisibility(View.GONE);
@@ -240,13 +242,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         downloadOverlay.setVisibility(View.GONE);
         screenRoot.addView(downloadOverlay, new FrameLayout.LayoutParams(-1, -1));
         setContentView(screenRoot);
-        workspaceRoot.requestApplyInsets();
+        AppTheme.updateWindow(this, lightTheme);
+        screenRoot.requestApplyInsets();
     }
 
     /** 竖屏底部控制坞：曝光 chips 横滑 + 媒体库/实时取景/圆形快门/对焦/更多。 */
     private void buildPortraitDock(LinearLayout workspaceRoot) {
         LinearLayout dock = column();
-        dock.setBackground(rounded(PANEL, 20));
+        dock.setBackground(rounded(color(R.attr.appPanel), 20));
         dock.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         HorizontalScrollView chipScroll = new HorizontalScrollView(this);
@@ -289,10 +292,10 @@ public final class MainActivity extends Activity implements CameraController.Obs
         button.setText("拍摄");
         button.setTextSize(14);
         button.setAllCaps(false);
-        button.setTextColor(BG);
+        button.setTextColor(color(R.attr.appOnAccent));
         GradientDrawable background = new GradientDrawable();
         background.setShape(GradientDrawable.OVAL);
-        background.setColor(ACCENT);
+        background.setColor(color(R.attr.appAccent));
         background.setStroke(dp(3), 0x66FFFFFF);
         button.setBackground(background);
         button.setContentDescription("拍摄");
@@ -314,9 +317,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     /** 半透明悬浮 chip：叠加在预览区上的信息标签。 */
     private TextView overlayChip(String value) {
-        TextView chip = text(value, 11, TEXT);
+        TextView chip = text(value, 11, color(R.attr.appText));
         chip.setPadding(dp(10), dp(6), dp(10), dp(6));
-        chip.setBackground(rounded(0x99000000, 12));
+        chip.setBackground(rounded(color(R.attr.appPreviewChrome), 12));
         chip.setGravity(Gravity.CENTER);
         return chip;
     }
@@ -330,13 +333,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
         Button chip = new Button(this);
         chip.setAllCaps(false);
         chip.setTextSize(12);
-        chip.setTextColor(TEXT);
+        chip.setTextColor(buttonTextColors(false));
         chip.setText(label + "  —");
         chip.setTag(label);
         chip.setMinHeight(dp(40));
         chip.setMinimumHeight(dp(40));
         chip.setPadding(dp(14), 0, dp(14), 0);
-        chip.setBackground(rounded(0xFF222D3C, 14));
+        chip.setBackground(rounded(color(R.attr.appControl), 14));
         chip.setOnClickListener(v -> selectProperty(property, label));
         properties.put(property, chip);
         LinearLayout.LayoutParams params = expand
@@ -346,13 +349,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         parent.addView(chip, params);
     }
 
-    /** 「更多」收拢低频操作：镜头微调 / 导出预览 / 连接指南。 */
     private void showMoreMenu() {
         Camera camera = controller.camera();
         boolean lensSupported = controller.connected() && controller.live()
                 && camera != null && camera.isDriveLensSupported();
         List<String> items = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
+        items.add(getString(lightTheme ? R.string.switch_to_dark_theme : R.string.switch_to_light_theme));
+        actions.add(this::switchTheme);
         items.add(grid ? "网格线 开 → 关" : "网格线 关 → 开");
         actions.add(() -> {
             grid = !grid;
@@ -374,17 +378,34 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 .show();
     }
 
+    private void switchTheme() {
+        lightTheme = !lightTheme;
+        AppTheme.save(this, lightTheme);
+        AppTheme.apply(this, lightTheme);
+
+        // Replace the views, not the activity: USB and download callbacks stay attached.
+        CharSequence libraryMessage = libraryStatus.getText();
+        properties.clear();
+        buildWorkspace();
+        libraryStatus.setText(libraryMessage);
+        libraryAdapter.replace(libraryItems);
+        updateLibrarySelectionUi();
+        updateNewPhotoBadge();
+        refreshDownloadUi();
+        onStateChanged();
+    }
+
     private LinearLayout buildLibraryOverlay() {
         LinearLayout overlay = column();
-        overlay.setBackgroundColor(0xF20B1118);
+        overlay.setBackgroundColor(color(R.attr.appBackground));
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         overlay.setPadding(dp(16), landscape ? dp(10) : dp(16), dp(16), landscape ? dp(10) : dp(16));
 
         LinearLayout header = row();
-        TextView title = text("相机媒体库", landscape ? 18 : 20, TEXT);
+        TextView title = text("相机媒体库", landscape ? 18 : 20, color(R.attr.appText));
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        libraryLiveIndicator = text("● 直播中", 11, ACCENT);
+        libraryLiveIndicator = text("● 直播中", 11, color(R.attr.appAccent));
         libraryLiveIndicator.setPadding(dp(8), 0, dp(6), 0);
         libraryLiveIndicator.setVisibility(View.GONE);
         header.addView(libraryLiveIndicator);
@@ -401,8 +422,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
         header.addView(libraryClose);
         overlay.addView(header);
 
-        libraryStatus = text("从相机读取媒体列表…", 12, MUTED);
-        librarySelection = text("点击预览照片或视频 · 长按下载", 12, MUTED);
+        libraryStatus = text("从相机读取媒体列表…", 12, color(R.attr.appMuted));
+        librarySelection = text("点击预览照片或视频 · 长按下载", 12, color(R.attr.appMuted));
         librarySelectAll = button("全选", false, v -> {
             selectedAlbumIds.clear();
             for (CameraAlbumItem item : libraryItems) selectedAlbumIds.add(item.id);
@@ -437,7 +458,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryGrid.setHorizontalSpacing(dp(6));
         libraryGrid.setVerticalSpacing(dp(6));
         libraryGrid.setClipToPadding(false);
-        libraryGrid.setSelector(new ColorDrawable(0x2225A18E));
+        libraryGrid.setSelector(new ColorDrawable(color(R.attr.appSelection)));
         libraryAdapter = new MediaLibraryAdapter(this);
         libraryAdapter.setThumbnailRequester(this::requestThumbnailForItem);
         libraryGrid.setAdapter(libraryAdapter);
@@ -449,13 +470,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryGrid.setOnScrollListener(new AbsListView.OnScrollListener() {
             @Override public void onScrollStateChanged(AbsListView view, int scrollState) { }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (view != libraryGrid || overlay.getVisibility() != View.VISIBLE) return;
                 prefetchVisibleThumbnails(firstVisibleItem, visibleItemCount);
                 updateLibraryNavigation();
                 if (firstVisibleItem <= 1) clearNewPhotoBadge();
             }
         });
         // 横屏 / 竖屏都按实际网格宽度计算列数与正方形单元格尺寸（EXACTLY 宽高，不再依赖自测量）
-        libraryGrid.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+        libraryGrid.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int gridWidth = libraryGrid.getWidth() - libraryGrid.getPaddingLeft() - libraryGrid.getPaddingRight();
             if (gridWidth <= 0) return;
             int cols = Math.max(3, gridWidth / dp(130));
@@ -468,11 +490,11 @@ public final class MainActivity extends Activity implements CameraController.Obs
         gridFrame.addView(libraryGrid, new FrameLayout.LayoutParams(-1, -1));
         newPhotoChip = new TextView(this);
         newPhotoChip.setText("");
-        newPhotoChip.setTextColor(0xFF0D1117);
+        newPhotoChip.setTextColor(color(R.attr.appOnAccent));
         newPhotoChip.setTextSize(12);
         newPhotoChip.setTypeface(Typeface.DEFAULT_BOLD);
         newPhotoChip.setPadding(dp(14), dp(8), dp(14), dp(8));
-        newPhotoChip.setBackground(rounded(ACCENT, 20));
+        newPhotoChip.setBackground(rounded(color(R.attr.appAccent), 20));
         newPhotoChip.setVisibility(View.GONE);
         newPhotoChip.setOnClickListener(v -> scrollLibraryToEdge(false));
         FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -487,7 +509,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         libraryScrollTop.setContentDescription("回到媒体列表顶部");
         libraryScrollBottom = button("直达底部", false, v -> scrollLibraryToEdge(true));
         libraryScrollBottom.setContentDescription("跳到当前已加载媒体列表底部");
-        libraryPosition = text("", 11, MUTED);
+        libraryPosition = text("", 11, color(R.attr.appMuted));
         libraryPosition.setGravity(Gravity.CENTER);
         navigation.addView(libraryScrollTop, new LinearLayout.LayoutParams(-2, dp(48)));
         navigation.addView(libraryPosition, new LinearLayout.LayoutParams(0, -2, 1));
@@ -495,14 +517,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         overlay.addView(navigation, spaced(-1, dp(48), 4));
         updateLibraryNavigation();
 
-        libraryFolder = text(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri), 11, MUTED);
+        libraryFolder = text(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri), 11, color(R.attr.appMuted));
 
         downloadStrip = column();
-        downloadStrip.setBackground(rounded(PANEL, 14));
+        downloadStrip.setBackground(rounded(color(R.attr.appPanel), 14));
         downloadStrip.setPadding(dp(10), dp(8), dp(10), dp(10));
         downloadStrip.setVisibility(View.GONE);
         downloadStrip.setOnClickListener(v -> openDownloads());
-        downloadStripText = text("", 12, TEXT);
+        downloadStripText = text("", 12, color(R.attr.appText));
         downloadStrip.addView(downloadStripText);
         downloadStripProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         downloadStripProgress.setMax(100);
@@ -538,11 +560,11 @@ public final class MainActivity extends Activity implements CameraController.Obs
     /** Full-screen download queue with per-task progress. */
     private LinearLayout buildDownloadOverlay() {
         LinearLayout overlay = column();
-        overlay.setBackgroundColor(0xF20B1118);
+        overlay.setBackgroundColor(color(R.attr.appBackground));
         overlay.setPadding(dp(16), dp(16), dp(16), dp(16));
 
         LinearLayout header = row();
-        TextView title = text("下载任务", 20, TEXT);
+        TextView title = text("下载任务", 20, color(R.attr.appText));
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button close = button("关闭", false, v -> downloadOverlay.setVisibility(View.GONE));
@@ -610,12 +632,13 @@ public final class MainActivity extends Activity implements CameraController.Obs
         downloadList.removeAllViews();
         for (DownloadTask task : downloadTasks) {
             LinearLayout card = column();
-            card.setBackground(rounded(PANEL, 14));
+            card.setBackground(rounded(color(R.attr.appPanel), 14));
             card.setPadding(dp(12), dp(10), dp(12), dp(12));
-            TextView name = text(task.title, 14, TEXT);
+            TextView name = text(task.title, 14, color(R.attr.appText));
             name.setTypeface(Typeface.DEFAULT_BOLD);
             card.addView(name);
-            TextView status = text(task.statusText(), 11, task.state == DownloadTask.State.FAILED ? 0xFFE7A65A : MUTED);
+            TextView status = text(task.statusText(), 11,
+                    color(task.state == DownloadTask.State.FAILED ? R.attr.appWarning : R.attr.appMuted));
             card.addView(status, spaced(-1, -2, 4));
             ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             bar.setMax(100);
@@ -624,7 +647,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             barParams.topMargin = dp(6);
             card.addView(bar, barParams);
             if (!task.errors.isEmpty()) {
-                TextView errors = text(String.join("\n", task.errors), 10, 0xFFE7A65A);
+                TextView errors = text(String.join("\n", task.errors), 10, color(R.attr.appWarning));
                 card.addView(errors, spaced(-1, -2, 6));
             }
             LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
@@ -632,7 +655,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             downloadList.addView(card, cardParams);
         }
         if (downloadTasks.isEmpty()) {
-            downloadList.addView(text("暂无下载任务。长按媒体下载原文件，或从媒体库批量下载。", 12, MUTED), spaced(-1, -2, 8));
+            downloadList.addView(text("暂无下载任务。长按媒体下载原文件，或从媒体库批量下载。", 12, color(R.attr.appMuted)), spaced(-1, -2, 8));
         }
     }
 
@@ -649,7 +672,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
     /** Full-screen viewer: pinch zoom, auto loads the JPEG original, switches to RAW embedded preview. */
     private FrameLayout buildViewerOverlay() {
         FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xFA05080C);
+        overlay.setBackgroundColor(color(R.attr.appPreview));
 
         viewerPreview = new PreviewView(this);
         viewerPreview.setReview(true);
@@ -669,8 +692,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
         LinearLayout top = row();
         top.setPadding(dp(16), dp(12), dp(8), dp(12));
-        top.setBackgroundColor(0x88000000);
-        viewerTitle = text("", 16, TEXT);
+        top.setBackgroundColor(color(R.attr.appPreviewChrome));
+        viewerTitle = text("", 16, color(R.attr.appText));
         viewerTitle.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(viewerTitle, new LinearLayout.LayoutParams(0, -2, 1));
         viewerClose = button("关闭", false, v -> closeViewer());
@@ -679,8 +702,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
         LinearLayout bottom = column();
         bottom.setPadding(dp(16), dp(12), dp(16), dp(16));
-        bottom.setBackgroundColor(0xCC10161E);
-        viewerInfo = text("", 12, MUTED);
+        bottom.setBackgroundColor(color(R.attr.appPreviewChrome));
+        viewerInfo = text("", 12, color(R.attr.appMuted));
         bottom.addView(viewerInfo);
         viewerVideoProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         viewerVideoProgress.setMax(100);
@@ -977,7 +1000,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             case ERROR -> "连接异常";
         };
         connectionState.setText("● " + state);
-        connectionState.setTextColor(controller.status == CameraController.Status.ERROR ? 0xFFFF9A8B : ACCENT);
+        connectionState.setTextColor(color(controller.status == CameraController.Status.ERROR ? R.attr.appError : R.attr.appAccent));
         deviceName.setText(connected ? camera.getDeviceName() : "连接你的相机");
         message.setText(controller.message);
         connect.setText(connected ? "断开" : "连接相机");
@@ -1572,13 +1595,19 @@ public final class MainActivity extends Activity implements CameraController.Obs
     }
     private Button button(String value, boolean primary, View.OnClickListener listener) {
         Button button = new Button(this); button.setText(value); button.setTextSize(13); button.setAllCaps(false);
-        button.setTextColor(primary ? BG : TEXT); button.setMinHeight(dp(48)); button.setMinimumHeight(dp(48));
-        android.content.res.ColorStateList colors = new android.content.res.ColorStateList(
+        button.setTextColor(buttonTextColors(primary)); button.setMinHeight(dp(48)); button.setMinimumHeight(dp(48));
+        ColorStateList colors = new ColorStateList(
                 new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
-                new int[]{primary ? 0xFF28433F : 0xFF222A35, primary ? ACCENT : 0xFF222D3C});
+                new int[]{color(primary ? R.attr.appPrimaryDisabled : R.attr.appControlDisabled),
+                        color(primary ? R.attr.appAccent : R.attr.appControl)});
         button.setBackgroundTintList(colors); button.setOnClickListener(listener);
         return button;
     }
+    private ColorStateList buttonTextColors(boolean primary) {
+        return new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}},
+                new int[]{color(R.attr.appDisabledText), color(primary ? R.attr.appOnAccent : R.attr.appText)});
+    }
+    private int color(int attr) { return AppTheme.color(this, attr); }
     private GradientDrawable rounded(int color, int radius) { GradientDrawable drawable = new GradientDrawable(); drawable.setColor(color); drawable.setCornerRadius(dp(radius)); return drawable; }
     private LinearLayout.LayoutParams spaced(int width, int height, int top) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, height); params.topMargin = dp(top); return params;

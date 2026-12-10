@@ -29,6 +29,12 @@ through the system file picker. The session closes when the app leaves the foreg
 
 Not yet verified on real hardware: Canon/Nikon sessions, live view, capture and image transfer.
 
+### Appearance
+
+Open **更多** (More) on the shooting screen and select the light or dark theme.
+The change takes effect immediately without disconnecting the camera or stopping downloads.
+Dark is the default, and the app remembers your choice across launches.
+
 ### Photo and video library
 
 The camera media library lists photos and common video files together. JPEG/RAW pairs retain
