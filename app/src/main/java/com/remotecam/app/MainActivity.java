@@ -49,9 +49,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
 
     private FrameLayout screenRoot;
     private LinearLayout libraryOverlay;
-    private TextView libraryStatus, librarySelection, libraryFolder;
+    private TextView libraryStatus, librarySelection, libraryFolder, libraryPosition;
     private Button libraryRefresh, libraryClose, librarySelectAll, libraryClear, libraryDownloadSelected,
-            libraryChooseFolder;
+            libraryChooseFolder, libraryScrollTop, libraryScrollBottom;
     private GridView libraryGrid;
     private MediaLibraryAdapter libraryAdapter;
     private TextView newPhotoChip, libraryLiveIndicator;
@@ -450,6 +450,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             @Override public void onScrollStateChanged(AbsListView view, int scrollState) { }
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
                 prefetchVisibleThumbnails(firstVisibleItem, visibleItemCount);
+                updateLibraryNavigation();
                 if (firstVisibleItem <= 1) clearNewPhotoBadge();
             }
         });
@@ -461,6 +462,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
             int cell = (gridWidth - dp(6) * (cols - 1)) / cols;
             if (libraryGrid.getNumColumns() != cols) libraryGrid.setNumColumns(cols);
             libraryAdapter.setCellSize(cell);
+            updateLibraryNavigation();
         });
         FrameLayout gridFrame = new FrameLayout(this);
         gridFrame.addView(libraryGrid, new FrameLayout.LayoutParams(-1, -1));
@@ -472,16 +474,26 @@ public final class MainActivity extends Activity implements CameraController.Obs
         newPhotoChip.setPadding(dp(14), dp(8), dp(14), dp(8));
         newPhotoChip.setBackground(rounded(ACCENT, 20));
         newPhotoChip.setVisibility(View.GONE);
-        newPhotoChip.setOnClickListener(v -> {
-            libraryGrid.setSelection(0);
-            clearNewPhotoBadge();
-        });
+        newPhotoChip.setOnClickListener(v -> scrollLibraryToEdge(false));
         FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         chipParams.topMargin = dp(8);
         gridFrame.addView(newPhotoChip, chipParams);
         LinearLayout.LayoutParams gridParams = new LinearLayout.LayoutParams(-1, 0, 1);
         gridParams.topMargin = dp(landscape ? 6 : 10);
         overlay.addView(gridFrame, gridParams);
+
+        LinearLayout navigation = row();
+        libraryScrollTop = button("回到顶部", false, v -> scrollLibraryToEdge(false));
+        libraryScrollTop.setContentDescription("回到媒体列表顶部");
+        libraryScrollBottom = button("直达底部", false, v -> scrollLibraryToEdge(true));
+        libraryScrollBottom.setContentDescription("跳到当前已加载媒体列表底部");
+        libraryPosition = text("", 11, MUTED);
+        libraryPosition.setGravity(Gravity.CENTER);
+        navigation.addView(libraryScrollTop, new LinearLayout.LayoutParams(-2, dp(48)));
+        navigation.addView(libraryPosition, new LinearLayout.LayoutParams(0, -2, 1));
+        navigation.addView(libraryScrollBottom, new LinearLayout.LayoutParams(-2, dp(48)));
+        overlay.addView(navigation, spaced(-1, dp(48), 4));
+        updateLibraryNavigation();
 
         libraryFolder = text(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri), 11, MUTED);
 
@@ -1074,6 +1086,38 @@ public final class MainActivity extends Activity implements CameraController.Obs
         controller.setLiveFeed(false);
     }
 
+    private void scrollLibraryToEdge(boolean bottom) {
+        int count = libraryAdapter.getCount();
+        if (count == 0) return;
+        // Stop an active fling before jumping, without binding every intervening thumbnail.
+        libraryGrid.smoothScrollBy(0, 0);
+        libraryGrid.setSelection(bottom ? count - 1 : 0);
+        if (!bottom) clearNewPhotoBadge();
+    }
+
+    private void updateLibraryNavigation() {
+        if (libraryScrollTop == null || libraryScrollBottom == null || libraryPosition == null) return;
+        int count = libraryAdapter.getCount();
+        boolean hasVisibleItems = count > 0 && libraryGrid.getChildCount() > 0;
+        boolean canScrollUp = hasVisibleItems && libraryGrid.canScrollVertically(-1);
+        boolean canScrollDown = hasVisibleItems && libraryGrid.canScrollVertically(1);
+        libraryScrollTop.setEnabled(canScrollUp);
+        libraryScrollTop.setAlpha(canScrollUp ? 1f : 0.4f);
+        libraryScrollBottom.setEnabled(canScrollDown);
+        libraryScrollBottom.setAlpha(canScrollDown ? 1f : 0.4f);
+        int first = hasVisibleItems ? Math.min(count, libraryGrid.getFirstVisiblePosition() + 1) : 0;
+        int last = hasVisibleItems ? Math.min(count, libraryGrid.getLastVisiblePosition() + 1) : 0;
+        String position = first + "–" + last + " / " + count;
+        if (count == 0) position = "暂无媒体";
+        else if (!hasVisibleItems) position = "共 " + count + " 项";
+        if (!position.contentEquals(libraryPosition.getText())) {
+            libraryPosition.setText(position);
+            libraryPosition.setContentDescription(hasVisibleItems
+                    ? "当前显示第 " + first + " 至 " + last + " 项，共 " + count + " 项"
+                    : position);
+        }
+    }
+
     private void refreshLibrary() {
         loadLibrary(false);
     }
@@ -1265,6 +1309,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (libraryChooseFolder != null) libraryChooseFolder.setEnabled(visible);
         if (libraryLiveIndicator != null) libraryLiveIndicator.setVisibility(connected ? View.VISIBLE : View.GONE);
         if (libraryFolder != null) libraryFolder.setText(downloadFolderUri == null ? "下载目录：未选择" : "下载目录：" + folderLabel(downloadFolderUri));
+        updateLibraryNavigation();
         updateViewerButtons();
     }
 

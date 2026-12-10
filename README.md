@@ -37,6 +37,11 @@ cover, then tap Play to cache the complete original over USB and play it inside 
 Missing camera thumbnails use a video placeholder and never trigger an automatic full transfer.
 Playback uses Android's system codecs; unsupported videos can still be downloaded unchanged.
 
+The navigation bar below the grid shows the visible item range and provides one-tap jumps
+to the top or bottom of the currently loaded list, without scrolling through intermediate
+thumbnails. Unavailable directions are disabled, including when the list is empty or fits
+on one screen. Returning to the top also clears the new-photo badge.
+
 Single and mixed batch downloads use bounded-memory PTP streaming into the selected document
 folder. A completed video preview cache is reused for downloads. Standard `GetObject` container
 length limits apply; unknown lengths and oversized objects are rejected rather than truncated.
