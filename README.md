@@ -63,11 +63,15 @@ storage scope, independently of other filters. Unknown dates and ratings sort la
 The filter is a bottom-aligned dialog in portrait and a scrollable dialog in landscape.
 Applied filters survive rotation. Selection and preview navigation operate on the filtered items.
 
-Rating operations read photo metadata on demand in the background. Cameras must advertise
-PTP `GetPartialObject`; each read is limited to the first 128 KiB without falling back to
-a full-image download. The app looks for EXIF `Rating`/`RatingPercent` and XMP `Rating`
+Star ratings are read from the same USB thumbnail payload when present, and from the
+original metadata when a large preview is already being loaded. For visible photos
+without a thumbnail rating, or when filtering/sorting by stars, the app reads the first
+128 KiB in the background if the camera advertises PTP `GetPartialObject`. These reads
+yield to previews and never download the full image just to look for stars.
+The app looks for EXIF `Rating`/`RatingPercent` and XMP `Rating`
 in supported JPEG, TIFF-based RAW and CR3 metadata. An explicit zero is unrated; a missing
-or inaccessible tag is unknown. A readable JPEG rating takes precedence over its paired
+or inaccessible tag is unknown. An explicit rating from the original overrides the
+thumbnail rating. A readable JPEG rating takes precedence over its paired
 RAW rating. Refreshing rereads ratings when needed. Real-camera and format coverage has
 not yet been verified; compare camera-rated originals against ExifTool when qualifying a model.
 

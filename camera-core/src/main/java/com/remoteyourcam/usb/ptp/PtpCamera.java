@@ -42,6 +42,7 @@ import com.remoteyourcam.usb.ptp.commands.GetDeviceInfoCommand;
 import com.remoteyourcam.usb.ptp.commands.GetDevicePropValueCommand;
 import com.remoteyourcam.usb.ptp.commands.GetObjectHandlesCommand;
 import com.remoteyourcam.usb.ptp.commands.GetObjectPrefixCommand;
+import com.remoteyourcam.usb.ptp.commands.GetThumb;
 import com.remoteyourcam.usb.ptp.commands.GetStorageInfosAction;
 import com.remoteyourcam.usb.ptp.commands.InitiateCaptureCommand;
 import com.remoteyourcam.usb.ptp.commands.OpenSessionCommand;
@@ -909,6 +910,10 @@ public abstract class PtpCamera implements Camera {
 
     public void retrieveObjectPrefix(int objectHandle, int limit, GetObjectPrefixCommand.Listener listener) {
         queue.add(new GetObjectPrefixCommand(this, objectHandle, limit, listener));
+    }
+
+    public void retrieveThumbnail(int objectHandle, GetThumb.Listener listener) {
+        queue.add(new GetThumb(this, objectHandle, listener));
     }
 
     @Override

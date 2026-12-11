@@ -26,15 +26,28 @@ import com.remoteyourcam.usb.ptp.PtpCamera.IO;
 import com.remoteyourcam.usb.ptp.PtpConstants;
 
 public class GetThumb extends Command {
+    @FunctionalInterface
+    public interface Listener {
+        void onComplete(Bitmap bitmap, byte[] metadataPrefix);
+    }
+
+    private static final int METADATA_LIMIT = 128 * 1024;
 
     private static final String TAG = GetThumb.class.getSimpleName();
 
     private final int objectHandle;
     private Bitmap inBitmap;
+    private final Listener listener;
+    private byte[] metadataPrefix;
 
     public GetThumb(PtpCamera camera, int objectHandle) {
+        this(camera, objectHandle, null);
+    }
+
+    public GetThumb(PtpCamera camera, int objectHandle, Listener listener) {
         super(camera);
         this.objectHandle = objectHandle;
+        this.listener = listener;
     }
 
     public Bitmap getBitmap() {
@@ -43,13 +56,17 @@ public class GetThumb extends Command {
 
     @Override
     public void exec(IO io) {
-        throw new UnsupportedOperationException();
+        if (listener == null) throw new UnsupportedOperationException();
+        io.handleCommand(this);
+        boolean success = getResponseCode() == PtpConstants.Response.Ok;
+        listener.onComplete(success ? inBitmap : null, success ? metadataPrefix : null);
     }
 
     @Override
     public void reset() {
         super.reset();
         inBitmap = null;
+        metadataPrefix = null;
     }
 
     @Override
@@ -59,6 +76,10 @@ public class GetThumb extends Command {
 
     @Override
     protected void decodeData(ByteBuffer b, int length) {
+        if (listener != null && length > 12) {
+            metadataPrefix = new byte[Math.min(length - 12, METADATA_LIMIT)];
+            b.duplicate().get(metadataPrefix);
+        }
         try {
             // 12 == offset of data header
             inBitmap = BitmapFactory.decodeByteArray(b.array(), 12, length - 12);

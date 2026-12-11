@@ -73,4 +73,21 @@ public class MediaLibraryFilterTest {
     private List<String> titles(MediaLibraryFilter filter, List<CameraAlbumItem> items) {
         return filter.apply(items).stream().map(CameraAlbumItem::title).collect(java.util.stream.Collectors.toList());
     }
+
+    @Test public void showsThumbnailRatingImmediatelyAndUsesOriginalWhenAvailable() {
+        String date = "20261208T090000";
+        CameraMediaEntry jpeg = media(1, "shot.jpg", date, null);
+        jpeg.previewRating = 5;
+        CameraAlbumItem item = CameraAlbumItem.mergePairs(List.of(jpeg)).get(0);
+        MediaLibraryFilter five = new MediaLibraryFilter(PHOTO, Set.of(), false,
+                MediaLibraryFilter.Star.FIVE, NEWEST);
+        assertEquals(List.of(item), five.apply(List.of(item)));
+        assertEquals(List.of(jpeg), five.nextRatingBatch(List.of(item), 4));
+        jpeg.photoRating = 0;
+        assertEquals(0, item.photoRating());
+        assertTrue(five.apply(List.of(item)).isEmpty());
+        assertTrue(five.nextRatingBatch(List.of(item), 4).isEmpty());
+        jpeg.photoRating = PhotoRating.UNKNOWN;
+        assertEquals(5, item.photoRating());
+    }
 }

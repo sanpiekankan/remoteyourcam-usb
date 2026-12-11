@@ -822,9 +822,18 @@ public final class MainActivity extends Activity implements CameraController.Obs
             if (libraryItems.get(i).id.equals(item.id)) { index = i; break; }
         }
         viewerTitle.setText(index >= 0 ? item.title() + "  (" + (index + 1) + "/" + libraryItems.size() + ")" : item.title());
-        viewerInfo.setText(item.subtitle() + " · " + item.badge()
+        viewerInfo.setText(item.subtitle() + " · " + item.badge() + ratingSuffix(item.photoRating())
                 + (item.isVideo() ? " · 点击播放后缓存视频" : " · 上下滑动切换"));
         updateViewerButtons();
+    }
+
+    private static String ratingSuffix(int rating) {
+        return switch (rating) {
+            case PhotoRating.REJECTED -> " · 已拒绝";
+            case 0 -> " · 未评级";
+            case 1, 2, 3, 4, 5 -> " · " + rating + " 星";
+            default -> "";
+        };
     }
 
     private void closeViewer() {
@@ -861,12 +870,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 if (!isCurrentPreview(token, current)) return;
                 viewerLargeHandle = current.handle;
                 viewerPreview.setBitmap(bitmap);
-                viewerInfo.setText(note + " · " + current.displayName());
+                viewerInfo.setText(note + " · " + current.displayName() + ratingSuffix(current.displayedRating()));
+                updatePreviewRatingUi();
             }
 
             @Override public void onError(CameraMediaEntry current, String error) {
                 if (!isCurrentPreview(token, current)) return;
                 viewerInfo.setText(error);
+                updatePreviewRatingUi();
                 Toast.makeText(getApplicationContext(), error, Toast.LENGTH_LONG).show();
             }
         });
@@ -1247,8 +1258,44 @@ public final class MainActivity extends Activity implements CameraController.Obs
             if (ratingBatchCancellation != cancellation) return;
             ratingBatchCancellation = null;
             libraryRatingError = error;
-            applyLibrarySnapshot(libraryEntries, !libraryLoading);
+            if (libraryFilter.usesRating()) applyLibrarySnapshot(libraryEntries, !libraryLoading);
+            else {
+                libraryAdapter.notifyDataSetChanged();
+                requestVisibleRating();
+            }
         });
+    }
+
+    private void requestVisibleRating() {
+        if (libraryFilter.usesRating() || ratingBatchCancellation != null || libraryLoading
+                || libraryRatingError != null || !resumed || libraryOverlay.getVisibility() != View.VISIBLE
+                || !controller.canReadPhotoRatings()) return;
+        int first = Math.max(0, libraryGrid.getFirstVisiblePosition());
+        int end = Math.min(libraryItems.size(), first + libraryGrid.getChildCount());
+        for (int position = first; position < end; position++) {
+            CameraAlbumItem item = libraryItems.get(position);
+            CameraMediaEntry cover = item.cover();
+            if (cover == null || (cover.thumbnail == null && !failedThumbnailHandles.contains(cover.handle))
+                    || item.photoRating() != PhotoRating.UNKNOWN) continue;
+            for (CameraMediaEntry asset : item.assets) {
+                if (!asset.needsOriginalRating()) continue;
+                requestRatingBatch(List.of(asset));
+                return;
+            }
+        }
+    }
+
+    private final Runnable reapplyRatingFilter = () -> {
+        if (resumed && libraryOverlay.getVisibility() == View.VISIBLE && libraryFilter.usesRating())
+            applyLibrarySnapshot(libraryEntries, !libraryLoading);
+    };
+
+    private void updatePreviewRatingUi() {
+        libraryAdapter.notifyDataSetChanged();
+        if (libraryFilter.usesRating()) {
+            libraryGrid.removeCallbacks(reapplyRatingFilter);
+            libraryGrid.postDelayed(reapplyRatingFilter, 120);
+        }
     }
 
     private void resetLibraryView() {
@@ -1492,11 +1539,14 @@ public final class MainActivity extends Activity implements CameraController.Obs
         if (cover == null || cover.thumbnail != null) return;
         if (failedThumbnailHandles.contains(cover.handle)) return;
         if (!pendingThumbnailHandles.add(cover.handle)) return;
+        int previousRating = cover.displayedRating();
         controller.loadThumbnail(cover, new CameraController.ThumbnailCallback() {
             @Override public void onLoaded(CameraMediaEntry entry, Bitmap bitmap) {
                 pendingThumbnailHandles.remove(entry.handle);
                 if (bitmap == null) { failedThumbnailHandles.add(entry.handle); return; }
-                libraryAdapter.notifyDataSetChanged();
+                if (previousRating != entry.displayedRating()) updatePreviewRatingUi();
+                else libraryAdapter.notifyDataSetChanged();
+                requestVisibleRating();
                 if (viewerOverlay.getVisibility() == View.VISIBLE && viewerItem != null && viewerItem.cover() != null
                         && viewerItem.cover().handle == entry.handle && viewerLargeHandle != entry.handle) {
                     viewerPreview.setBitmap(bitmap);
@@ -1507,6 +1557,8 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 pendingThumbnailHandles.remove(entry.handle);
                 // Remember failures so the grid stops re-requesting files the camera cannot serve.
                 if (entry.thumbnail == null) failedThumbnailHandles.add(entry.handle);
+                if (previousRating != entry.displayedRating()) updatePreviewRatingUi();
+                requestVisibleRating();
             }
         });
     }
@@ -1550,6 +1602,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
         int end = Math.min(libraryAdapter.getCount(), firstVisibleItem + Math.max(visibleItemCount, 0) + 12);
         for (int position = Math.max(0, firstVisibleItem); position < end; position++)
             requestThumbnailForItem(libraryAdapter.itemAt(position));
+        requestVisibleRating();
     }
 
     private void updateLibrarySelectionUi() {

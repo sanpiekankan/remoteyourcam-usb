@@ -132,6 +132,7 @@ final class PhotoRating {
     }
 
     private void keepXmp(ByteBuffer data) {
+        if (data.remaining() > 128 * 1024) return;
         String packet = StandardCharsets.UTF_8.decode(data).toString().trim();
         if (packet.startsWith("\ufeff")) packet = packet.substring(1);
         if (packet.contains("<!DOCTYPE")) return;

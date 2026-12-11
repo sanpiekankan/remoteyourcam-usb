@@ -72,12 +72,13 @@ record MediaLibraryFilter(Type type, Set<LocalDate> days, boolean unknownDay, St
         List<CameraMediaEntry> batch = new ArrayList<>();
         if (!usesRating()) return batch;
         for (CameraAlbumItem item : items) {
-            if (item.isVideo() || !matchesTypeAndDate(item) || item.photoRating() != PhotoRating.UNKNOWN) continue;
+            if (item.isVideo() || !matchesTypeAndDate(item)) continue;
             for (CameraMediaEntry asset : item.assets) {
-                if (asset.canReadPhotoRating() && asset.photoRating == null) {
+                if (asset.needsOriginalRating()) {
                     batch.add(asset);
                     break;
                 }
+                if (asset.displayedRating() != PhotoRating.UNKNOWN) break;
             }
             if (batch.size() == limit) break;
         }

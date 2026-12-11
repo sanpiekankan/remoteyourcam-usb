@@ -86,8 +86,8 @@ final class CameraAlbumItem {
 
     int photoRating() {
         for (CameraMediaEntry asset : assets) {
-            Integer rating = asset.photoRating;
-            if (!asset.video && rating != null && rating != PhotoRating.UNKNOWN) return rating;
+            int rating = asset.displayedRating();
+            if (!asset.video && rating != PhotoRating.UNKNOWN) return rating;
         }
         return PhotoRating.UNKNOWN;
     }

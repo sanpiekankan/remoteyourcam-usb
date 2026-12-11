@@ -461,7 +461,10 @@ final class CameraController implements Camera.CameraListener {
         }
         if (forceFull) clearMediaCache();
         else synchronized (mediaCache) {
-            for (CameraMediaEntry entry : mediaCache) entry.photoRating = null;
+            for (CameraMediaEntry entry : mediaCache) {
+                entry.photoRating = null;
+                entry.previewRating = null;
+            }
         }
         final int token = ++libraryGeneration;
         libraryScanning = true;
@@ -573,15 +576,20 @@ final class CameraController implements Camera.CameraListener {
     }
 
     void loadPhotoRatings(List<CameraMediaEntry> batch, BooleanSupplier cancelled, Consumer<String> callback) {
-        final int session = generation;
-        final PtpCamera active = camera;
+        readNextPhotoRating(batch.iterator(), generation, camera, cancelled, callback);
+    }
+
+    private void readNextPhotoRating(Iterator<CameraMediaEntry> batch, int session, PtpCamera active,
+                                     BooleanSupplier cancelled, Consumer<String> callback) {
         submitIo(PRIORITY_RATING, () -> {
+            if (cancelled.getAsBoolean() || session != generation) return;
             String error = null;
             try {
                 if (active == null || !active.supportsObjectPrefix())
                     throw new IOException("当前相机不支持分段读取照片星标");
-                for (CameraMediaEntry entry : batch) {
-                    if (cancelled.getAsBoolean() || session != generation) return;
+                while (batch.hasNext()) {
+                    CameraMediaEntry entry = batch.next();
+                    if (!entry.needsOriginalRating()) continue;
                     int limit = entry.sizeBytes > 0 ? (int) Math.min(entry.sizeBytes, RATING_PREFIX_BYTES) : RATING_PREFIX_BYTES;
                     CountDownLatch latch = new CountDownLatch(1);
                     AtomicReference<byte[]> bytes = new AtomicReference<>();
@@ -600,6 +608,12 @@ final class CameraController implements Camera.CameraListener {
                     synchronized (mediaCache) {
                         if (cancelled.getAsBoolean() || session != generation) return;
                         entry.photoRating = rating;
+                    }
+                    // Yield the camera worker to thumbnail and large-preview requests between reads.
+                    if (batch.hasNext()) {
+                        if (!closed && !cancelled.getAsBoolean() && session == generation)
+                            readNextPhotoRating(batch, session, active, cancelled, callback);
+                        return;
                     }
                 }
             } catch (IOException | IllegalStateException failure) {
@@ -632,18 +646,29 @@ final class CameraController implements Camera.CameraListener {
         synchronized (thumbnailRequests) {
             if (!thumbnailRequests.add(entry.handle)) return;
         }
+        int session = generation;
+        int scan = libraryGeneration;
         submitIo(PRIORITY_PREVIEW, () -> {
             try {
-                if (!connected() || camera == null) throw new IllegalStateException("相机未连接");
-                Bitmap thumb = retrieveThumbnailSync(entry.handle);
-                // No generation check here: prefetch enqueues many thumbnails at once and each
-                // one must reach its own callback, otherwise almost every tile stays blank.
+                if (session != generation) return;
+                ThumbnailData result = retrieveThumbnailSync(entry.handle);
+                if (session != generation) return;
+                if (!entry.video && result.metadata != null) {
+                    int rating = PhotoRating.read(result.metadata);
+                    synchronized (mediaCache) {
+                        if (session != generation) return;
+                        if (scan == libraryGeneration && rating != PhotoRating.UNKNOWN) entry.previewRating = rating;
+                    }
+                }
+                Bitmap thumb = result.bitmap;
                 if (thumb == null) throw new IllegalStateException("相机未返回缩略图");
                 entry.thumbnail = prepareThumbnail(thumb);
                 cacheThumbnail(entry.handle, entry.thumbnail);
-                post(() -> callback.onLoaded(entry, entry.thumbnail));
+                post(() -> { if (session == generation) callback.onLoaded(entry, entry.thumbnail); });
             } catch (Exception e) {
-                post(() -> callback.onError(entry, e.getMessage() == null ? "缩略图读取失败" : e.getMessage()));
+                post(() -> {
+                    if (session == generation) callback.onError(entry, e.getMessage() == null ? "缩略图读取失败" : e.getMessage());
+                });
             } finally {
                 synchronized (thumbnailRequests) { thumbnailRequests.remove(entry.handle); }
             }
@@ -660,11 +685,19 @@ final class CameraController implements Camera.CameraListener {
             post(() -> callback.onError(entry, "相机未连接"));
             return;
         }
+        int session = generation;
+        int scan = libraryGeneration;
         submitIo(PRIORITY_PREVIEW, () -> {
+            if (session != generation) return;
             post(() -> callback.onStarted(entry));
             try {
                 DownloadedObject object = retrieveObjectSync(entry.handle, null);
                 if (object == null || object.data == null) throw new IllegalStateException("无法读取相机原始文件");
+                int rating = PhotoRating.read(object.data);
+                synchronized (mediaCache) {
+                    if (session != generation) return;
+                    if (scan == libraryGeneration) entry.photoRating = rating;
+                }
                 Bitmap bitmap = decodePreviewBitmap(entry, object.data, target);
                 if (bitmap == null && entry.thumbnail != null) {
                     post(() -> callback.onLoaded(entry, entry.thumbnail, "RAW 文件无法直接解码，已显示内嵌预览"));
@@ -1133,14 +1166,14 @@ final class CameraController implements Camera.CameraListener {
                 raw, extension, null);
     }
 
-    private Bitmap retrieveThumbnailSync(int handle) throws Exception {
+    private ThumbnailData retrieveThumbnailSync(int handle) throws Exception {
         PtpCamera active = requireCamera();
         CountDownLatch latch = new CountDownLatch(1);
-        AtomicReference<Bitmap> thumbnail = new AtomicReference<>();
-        active.retrieveImageInfo((objectHandle, info, thumb) -> {
-            thumbnail.set(thumb);
+        AtomicReference<ThumbnailData> thumbnail = new AtomicReference<>();
+        active.retrieveThumbnail(handle, (bitmap, metadata) -> {
+            thumbnail.set(new ThumbnailData(bitmap, metadata));
             latch.countDown();
-        }, handle);
+        });
         await(latch, "读取缩略图超时");
         return thumbnail.get();
     }
@@ -1525,4 +1558,5 @@ final class CameraController implements Camera.CameraListener {
     }
     private record StorageIndex(Map<Integer, String> storages, List<HandleRef> handles, List<String> warnings) { }
     private record DownloadedObject(int handle, ObjectInfo objectInfo, byte[] data) { }
+    private record ThumbnailData(Bitmap bitmap, byte[] metadata) { }
 }

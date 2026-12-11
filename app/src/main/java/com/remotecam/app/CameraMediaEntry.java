@@ -29,6 +29,7 @@ final class CameraMediaEntry {
     final String extension;
     Bitmap thumbnail;
     volatile Integer photoRating;
+    volatile Integer previewRating;
 
     CameraMediaEntry(int handle, int storageId, int objectFormat, String storageLabel, String filename,
                      String captureDate, String modificationDate, long sizeBytes, int width, int height,
@@ -66,6 +67,7 @@ final class CameraMediaEntry {
         CameraMediaEntry entry = new CameraMediaEntry(handle, id, objectFormat, label, filename, captureDate,
                 modificationDate, sizeBytes, width, height, raw, extension, thumbnail);
         entry.photoRating = photoRating;
+        entry.previewRating = previewRating;
         return entry;
     }
 
@@ -74,6 +76,17 @@ final class CameraMediaEntry {
             case "jpg", "jpeg", "tif", "tiff", "cr2", "cr3", "nef", "dng", "arw" -> true;
             default -> false;
         };
+    }
+
+    int displayedRating() {
+        Integer original = photoRating;
+        if (original != null && original != PhotoRating.UNKNOWN) return original;
+        Integer preview = previewRating;
+        return preview != null ? preview : PhotoRating.UNKNOWN;
+    }
+
+    boolean needsOriginalRating() {
+        return canReadPhotoRating() && photoRating == null;
     }
 
     static boolean isVideoFormat(int format, String extension) {
