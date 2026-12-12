@@ -1254,7 +1254,7 @@ public final class MainActivity extends Activity implements CameraController.Obs
                 || !controller.canReadPhotoRatings()) return;
         AtomicBoolean cancellation = new AtomicBoolean();
         ratingBatchCancellation = cancellation;
-        controller.loadPhotoRatings(batch, cancellation::get, error -> {
+        controller.loadPhotoRatings(batch, !libraryFilter.usesRating(), cancellation::get, error -> {
             if (ratingBatchCancellation != cancellation) return;
             ratingBatchCancellation = null;
             libraryRatingError = error;

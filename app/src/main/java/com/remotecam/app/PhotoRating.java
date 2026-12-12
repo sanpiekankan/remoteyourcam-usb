@@ -14,6 +14,8 @@ import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.parsers.SAXParserFactory;
 
 final class PhotoRating {
+    static final int MAX_METADATA_BYTES = 128 * 1024;
+    private static final int JPEG_PROBE_BYTES = 16 * 1024;
     static final int UNKNOWN = -2;
     static final int REJECTED = -1;
     private static final String XMP_NS = "http://ns.adobe.com/xap/1.0/";
@@ -25,6 +27,7 @@ final class PhotoRating {
 
     private int exif = UNKNOWN;
     private int xmp = UNKNOWN;
+    private boolean jpegMetadataComplete;
 
     static int read(byte[] prefix) {
         PhotoRating result = new PhotoRating();
@@ -36,6 +39,63 @@ final class PhotoRating {
         } else {
             result.keepExif(data);
         }
+
+        return result.xmp != UNKNOWN ? result.xmp : result.exif;
+    }
+
+    @FunctionalInterface
+    interface RangeReader {
+        byte[] read(long offset, int length) throws IOException, InterruptedException;
+    }
+
+    static int readRemote(long fileSize, boolean jpeg, RangeReader reader) throws IOException, InterruptedException {
+        int limit = fileSize > 0 ? (int) Math.min(fileSize, MAX_METADATA_BYTES) : MAX_METADATA_BYTES;
+        if (!jpeg || limit <= JPEG_PROBE_BYTES)
+            return readWithEmbeddedPreview(reader.read(0, limit), fileSize, reader);
+        byte[] prefix = reader.read(0, JPEG_PROBE_BYTES);
+        PhotoRating result = new PhotoRating();
+        ByteBuffer data = ByteBuffer.wrap(prefix);
+        if (data.remaining() >= 2 && data.getShort(0) == (short) 0xffd8) {
+            result.jpeg(data);
+            if (result.xmp != UNKNOWN) return result.xmp;
+            if (result.jpegMetadataComplete) return result.exif;
+        }
+        if (prefix.length < JPEG_PROBE_BYTES) return readWithEmbeddedPreview(prefix, fileSize, reader);
+        byte[] suffix = reader.read(prefix.length, limit - prefix.length);
+        byte[] metadata = new byte[prefix.length + suffix.length];
+        System.arraycopy(prefix, 0, metadata, 0, prefix.length);
+        System.arraycopy(suffix, 0, metadata, prefix.length, suffix.length);
+        return readWithEmbeddedPreview(metadata, fileSize, reader);
+    }
+
+    static int readWithEmbeddedPreview(byte[] prefix, long fileSize, RangeReader reader)
+            throws IOException, InterruptedException {
+        int original = read(prefix);
+        if (original != UNKNOWN) return original;
+        EmbeddedJpeg preview = EmbeddedJpeg.find(prefix, fileSize);
+        if (preview == null) return UNKNOWN;
+        int length = (int) Math.min(preview.length(), MAX_METADATA_BYTES);
+        if (preview.offset() + length <= prefix.length) {
+            return readJpeg(slice(ByteBuffer.wrap(prefix), (int) preview.offset(), (int) preview.offset() + length));
+        }
+        int cachedLength = (int) Math.max(0, prefix.length - preview.offset());
+        if (cachedLength > 0) {
+            int cached = readJpeg(slice(ByteBuffer.wrap(prefix), (int) preview.offset(), prefix.length));
+            if (cached != UNKNOWN) return cached;
+        }
+        if (reader == null || preview.offset() + length > 0x100000000L) return UNKNOWN;
+        byte[] suffix = reader.read(preview.offset() + cachedLength, length - cachedLength);
+        if (cachedLength == 0) return readJpeg(ByteBuffer.wrap(suffix));
+        ByteBuffer jpeg = ByteBuffer.allocate(cachedLength + suffix.length);
+        jpeg.put(prefix, (int) preview.offset(), cachedLength).put(suffix);
+        jpeg.flip();
+        return readJpeg(jpeg);
+    }
+
+    private static int readJpeg(ByteBuffer bytes) {
+        if (bytes.remaining() < 2 || bytes.getShort(0) != (short) 0xffd8) return UNKNOWN;
+        PhotoRating result = new PhotoRating();
+        result.jpeg(bytes);
         return result.xmp != UNKNOWN ? result.xmp : result.exif;
     }
 
@@ -44,7 +104,11 @@ final class PhotoRating {
             while (p < data.limit() && u8(data, p) == 0xff) p++;
             if (p >= data.limit()) break;
             int marker = u8(data, p++);
-            if (marker == 0xda || marker == 0xd9 || p + 2 > data.limit()) break;
+            if (marker == 0xda || marker == 0xd9) {
+                jpegMetadataComplete = true;
+                break;
+            }
+            if (p + 2 > data.limit()) break;
             int size = data.getShort(p) & 0xffff;
             if (size < 2 || size > data.limit() - p) break;
             ByteBuffer segment = slice(data, p + 2, p + size);
@@ -132,7 +196,7 @@ final class PhotoRating {
     }
 
     private void keepXmp(ByteBuffer data) {
-        if (data.remaining() > 128 * 1024) return;
+        if (data.remaining() > MAX_METADATA_BYTES) return;
         String packet = StandardCharsets.UTF_8.decode(data).toString().trim();
         if (packet.startsWith("\ufeff")) packet = packet.substring(1);
         if (packet.contains("<!DOCTYPE")) return;

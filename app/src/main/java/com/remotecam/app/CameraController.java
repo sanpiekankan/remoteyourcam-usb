@@ -99,10 +99,11 @@ final class CameraController implements Camera.CameraListener {
     /** Lower value runs first. Preview work jumps ahead of library scanning and downloads. */
     private static final int PRIORITY_CONNECT = 0;
     private static final int PRIORITY_PREVIEW = 1;
-    private static final int PRIORITY_LIBRARY = 3;
-    private static final int PRIORITY_DOWNLOAD = 4;
-    private static final int PRIORITY_RATING = 5;
-    private static final int RATING_PREFIX_BYTES = 128 * 1024;
+    private static final int PRIORITY_VISIBLE_RATING = 2;
+    private static final int PRIORITY_THUMBNAIL = 3;
+    private static final int PRIORITY_LIBRARY = 4;
+    private static final int PRIORITY_DOWNLOAD = 5;
+    private static final int PRIORITY_RATING = 6;
 
     private final Context context;
     private final UsbManager usb;
@@ -575,13 +576,15 @@ final class CameraController implements Camera.CameraListener {
         return active != null && connected() && active.supportsObjectPrefix();
     }
 
-    void loadPhotoRatings(List<CameraMediaEntry> batch, BooleanSupplier cancelled, Consumer<String> callback) {
-        readNextPhotoRating(batch.iterator(), generation, camera, cancelled, callback);
+    void loadPhotoRatings(List<CameraMediaEntry> batch, boolean visible, BooleanSupplier cancelled,
+                          Consumer<String> callback) {
+        readNextPhotoRating(batch.iterator(), generation, camera,
+                visible ? PRIORITY_VISIBLE_RATING : PRIORITY_RATING, cancelled, callback);
     }
 
     private void readNextPhotoRating(Iterator<CameraMediaEntry> batch, int session, PtpCamera active,
-                                     BooleanSupplier cancelled, Consumer<String> callback) {
-        submitIo(PRIORITY_RATING, () -> {
+                                     int priority, BooleanSupplier cancelled, Consumer<String> callback) {
+        submitIo(priority, () -> {
             if (cancelled.getAsBoolean() || session != generation) return;
             String error = null;
             try {
@@ -590,21 +593,19 @@ final class CameraController implements Camera.CameraListener {
                 while (batch.hasNext()) {
                     CameraMediaEntry entry = batch.next();
                     if (!entry.needsOriginalRating()) continue;
-                    int limit = entry.sizeBytes > 0 ? (int) Math.min(entry.sizeBytes, RATING_PREFIX_BYTES) : RATING_PREFIX_BYTES;
-                    CountDownLatch latch = new CountDownLatch(1);
-                    AtomicReference<byte[]> bytes = new AtomicReference<>();
-                    AtomicReference<IOException> failure = new AtomicReference<>();
-                    active.retrieveObjectPrefix(entry.handle, limit, (prefix, cause) -> {
-                        bytes.set(prefix);
-                        failure.set(cause);
-                        latch.countDown();
-                    });
-                    if (!latch.await(CAMERA_WAIT_SECONDS, TimeUnit.SECONDS))
-                        throw new IOException("读取照片星标超时");
-                    IOException unavailable = failure.get();
-                    if (unavailable != null)
+                    PhotoRating.RangeReader reader = (offset, length) -> {
+                        if (cancelled.getAsBoolean() || session != generation) throw new IOException("星标读取已取消");
+                        return readPhotoRange(active, entry.handle, offset, length);
+                    };
+                    int rating;
+                    try {
+                        rating = PhotoRating.readRemote(entry.sizeBytes,
+                                "jpg".equals(entry.extension) || "jpeg".equals(entry.extension), reader);
+                    } catch (IOException unavailable) {
+                        if (cancelled.getAsBoolean() || session != generation) return;
                         Log.w("CameraController", "无法读取照片 " + entry.handle + " 的星标", unavailable);
-                    int rating = unavailable == null ? PhotoRating.read(bytes.get()) : PhotoRating.UNKNOWN;
+                        rating = PhotoRating.UNKNOWN;
+                    }
                     synchronized (mediaCache) {
                         if (cancelled.getAsBoolean() || session != generation) return;
                         entry.photoRating = rating;
@@ -612,7 +613,7 @@ final class CameraController implements Camera.CameraListener {
                     // Yield the camera worker to thumbnail and large-preview requests between reads.
                     if (batch.hasNext()) {
                         if (!closed && !cancelled.getAsBoolean() && session == generation)
-                            readNextPhotoRating(batch, session, active, cancelled, callback);
+                            readNextPhotoRating(batch, session, active, priority, cancelled, callback);
                         return;
                     }
                 }
@@ -628,6 +629,22 @@ final class CameraController implements Camera.CameraListener {
                 if (session == generation && !cancelled.getAsBoolean()) callback.accept(message);
             });
         });
+    }
+
+    private byte[] readPhotoRange(PtpCamera active, int handle, long offset, int length)
+            throws IOException, InterruptedException {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<byte[]> bytes = new AtomicReference<>();
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        active.retrieveObjectRange(handle, offset, length, (prefix, cause) -> {
+            bytes.set(prefix);
+            failure.set(cause);
+            latch.countDown();
+        });
+        if (!latch.await(CAMERA_WAIT_SECONDS, TimeUnit.SECONDS))
+            throw new IllegalStateException("读取照片星标超时");
+        if (failure.get() != null) throw failure.get();
+        return bytes.get();
     }
 
     void loadThumbnail(CameraMediaEntry entry, ThumbnailCallback callback) {
@@ -648,7 +665,7 @@ final class CameraController implements Camera.CameraListener {
         }
         int session = generation;
         int scan = libraryGeneration;
-        submitIo(PRIORITY_PREVIEW, () -> {
+        submitIo(PRIORITY_THUMBNAIL, () -> {
             try {
                 if (session != generation) return;
                 ThumbnailData result = retrieveThumbnailSync(entry.handle);
@@ -693,7 +710,7 @@ final class CameraController implements Camera.CameraListener {
             try {
                 DownloadedObject object = retrieveObjectSync(entry.handle, null);
                 if (object == null || object.data == null) throw new IllegalStateException("无法读取相机原始文件");
-                int rating = PhotoRating.read(object.data);
+                int rating = PhotoRating.readWithEmbeddedPreview(object.data, object.data.length, null);
                 synchronized (mediaCache) {
                     if (session != generation) return;
                     if (scan == libraryGeneration) entry.photoRating = rating;

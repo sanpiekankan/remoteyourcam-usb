@@ -13,6 +13,7 @@ public final class GetObjectPrefixCommand extends Command implements StreamDataC
     }
 
     private final int handle;
+    private final long offset;
     private final int limit;
     private final Listener listener;
     private byte[] prefix;
@@ -22,9 +23,16 @@ public final class GetObjectPrefixCommand extends Command implements StreamDataC
     private Long reportedSize;
 
     public GetObjectPrefixCommand(PtpCamera camera, int handle, int limit, Listener listener) {
+        this(camera, handle, 0, limit, listener);
+    }
+
+    public GetObjectPrefixCommand(PtpCamera camera, int handle, long offset, int limit, Listener listener) {
         super(camera);
         if (limit <= 0 || limit > 128 * 1024) throw new IllegalArgumentException("Invalid object prefix limit");
+        if (offset < 0 || offset > 0xffffffffL || offset + limit > 0x100000000L)
+            throw new IllegalArgumentException("Invalid PTP object range");
         this.handle = handle;
+        this.offset = offset;
         this.limit = limit;
         this.listener = listener;
     }
@@ -41,7 +49,7 @@ public final class GetObjectPrefixCommand extends Command implements StreamDataC
     }
 
     @Override public void encodeCommand(ByteBuffer buffer) {
-        encodeCommand(buffer, PtpConstants.Operation.GetPartialObject, handle, 0, limit);
+        encodeCommand(buffer, PtpConstants.Operation.GetPartialObject, handle, (int) offset, limit);
     }
 
     @Override public long maxPayloadBytes() { return limit; }

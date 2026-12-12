@@ -66,12 +66,17 @@ Applied filters survive rotation. Selection and preview navigation operate on th
 Star ratings are read from the same USB thumbnail payload when present, and from the
 original metadata when a large preview is already being loaded. For visible photos
 without a thumbnail rating, or when filtering/sorting by stars, the app reads the first
-128 KiB in the background if the camera advertises PTP `GetPartialObject`. These reads
-yield to previews and never download the full image just to look for stars.
-The app looks for EXIF `Rating`/`RatingPercent` and XMP `Rating`
-in supported JPEG, TIFF-based RAW and CR3 metadata. An explicit zero is unrated; a missing
-or inaccessible tag is unknown. An explicit rating from the original overrides the
-thumbnail rating. A readable JPEG rating takes precedence over its paired
+128 KiB in the background if the camera advertises PTP `GetPartialObject`. JPEGs
+start with a 16 KiB probe and only fetch the remainder if needed. Visible-photo
+ratings take priority over queued thumbnail prefetch, but not over an opened preview.
+If the original
+prefix has no rating but identifies a Canon CR2/CR3 embedded JPEG, the app reads
+only that preview's metadata prefix (at most one additional read of 128 KiB).
+Bytes already buffered are reused; a full RAW download is never started for ratings.
+The app looks for EXIF `Rating`/`RatingPercent` and XMP `Rating`. Unverified proprietary
+MakerNote tags and undocumented PTP rating properties are not interpreted. An explicit
+zero is unrated; a missing or inaccessible tag is unknown. An explicit rating from the
+original or its embedded preview overrides the USB thumbnail rating. A readable JPEG rating takes precedence over its paired
 RAW rating. Refreshing rereads ratings when needed. Real-camera and format coverage has
 not yet been verified; compare camera-rated originals against ExifTool when qualifying a model.
 

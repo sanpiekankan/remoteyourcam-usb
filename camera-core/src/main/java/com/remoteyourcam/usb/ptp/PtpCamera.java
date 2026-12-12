@@ -908,8 +908,8 @@ public abstract class PtpCamera implements Camera {
         return false;
     }
 
-    public void retrieveObjectPrefix(int objectHandle, int limit, GetObjectPrefixCommand.Listener listener) {
-        queue.add(new GetObjectPrefixCommand(this, objectHandle, limit, listener));
+    public void retrieveObjectRange(int objectHandle, long offset, int limit, GetObjectPrefixCommand.Listener listener) {
+        queue.add(new GetObjectPrefixCommand(this, objectHandle, offset, limit, listener));
     }
 
     public void retrieveThumbnail(int objectHandle, GetThumb.Listener listener) {

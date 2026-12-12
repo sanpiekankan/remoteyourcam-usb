@@ -9,6 +9,90 @@ import java.util.Arrays;
 import static org.junit.Assert.*;
 
 public class PhotoRatingTest {
+    @Test public void stopsAfterOne16KiBReadForRatedAndUnratedJpegHeaders() throws Exception {
+        int probe = 16 * 1024;
+        byte[][] headers = {jpeg(exif(tiff(0x4746, 3, ByteOrder.LITTLE_ENDIAN))), jpeg()};
+        int[] expected = {3, PhotoRating.UNKNOWN};
+        for (int i = 0; i < headers.length; i++) {
+            byte[] photo = Arrays.copyOf(headers[i], 400 * 1024);
+            int[] reads = {0};
+            assertEquals(expected[i], PhotoRating.readRemote(photo.length, true, (offset, length) -> {
+                assertEquals(0, offset);
+                assertEquals(probe, length);
+                reads[0]++;
+                return Arrays.copyOf(photo, length);
+            }));
+            assertEquals(1, reads[0]);
+        }
+    }
+
+    @Test public void continuesAtTheProbeBoundaryWhenLaterXmpCanOverrideExif() throws Exception {
+        byte[] header = jpeg(exif(tiff(0x4746, 2, ByteOrder.BIG_ENDIAN)),
+                new byte[24 * 1024], xmp("<rdf:Description p:Rating=\"5\"/>"));
+        byte[] photo = Arrays.copyOf(header, 256 * 1024);
+        java.util.List<Long> offsets = new java.util.ArrayList<>();
+        assertEquals(5, PhotoRating.readRemote(photo.length, true, (offset, length) -> {
+            offsets.add(offset);
+            assertTrue(offset + length <= 128 * 1024);
+            return Arrays.copyOfRange(photo, (int) offset, (int) offset + length);
+        }));
+        assertEquals(java.util.List.of(0L, 16 * 1024L), offsets);
+    }
+
+    @Test public void fetchesOnlyUncachedCr2PreviewHeaderAndReadsItsRating() throws Exception {
+        byte[] jpeg = jpeg(xmp("<rdf:Description p:Rating=\"5\"/>"));
+        int jpegOffset = 2048;
+        int jpegLength = 400 * 1024;
+        ByteBuffer file = ByteBuffer.allocate(jpegOffset + jpegLength).order(ByteOrder.LITTLE_ENDIAN);
+        file.putShort((short) 0x4949).putShort((short) 42).putInt(16)
+                .put((byte) 'C').put((byte) 'R').put((byte) 2).put((byte) 0).putInt(100)
+                .putShort((short) 2);
+        tiffEntry(file, 0x0201, jpegOffset);
+        tiffEntry(file, 0x0202, jpegLength);
+        file.position(jpegOffset);
+        file.put(jpeg);
+        int cached = jpegOffset + 20;
+        int[] requests = {0};
+        assertEquals(5, PhotoRating.readWithEmbeddedPreview(Arrays.copyOf(file.array(), cached), file.capacity(),
+                (offset, length) -> {
+                    requests[0]++;
+                    assertEquals(cached, offset);
+                    assertEquals(128 * 1024 - 20, length);
+                    return Arrays.copyOfRange(file.array(), (int) offset, (int) offset + length);
+                }));
+        assertEquals(1, requests[0]);
+        assertEquals(5, PhotoRating.readWithEmbeddedPreview(Arrays.copyOf(file.array(), jpegOffset + jpeg.length),
+                file.capacity(), (offset, length) -> { throw new AssertionError("JPEG metadata is already buffered"); }));
+    }
+
+    @Test public void findsCanonCr3PreviewAndRejectsJpegRangeBeyondObjectSize() throws Exception {
+        byte[] jpeg = jpeg(exif(tiff(0x4746, 4, ByteOrder.LITTLE_ENDIAN)));
+        byte[] preview = box("PRVW", ByteBuffer.allocate(16 + jpeg.length)
+                .put(new byte[12]).putInt(jpeg.length).put(jpeg).array());
+        byte[] uuid = box("uuid", concat(ByteBuffer.allocate(24)
+                .putLong(0xeaf42b5e1c984b88L).putLong(0xb9fbb7dc406e4d16L).array(), preview));
+        byte[] file = concat(box("ftyp", "crx ".getBytes(StandardCharsets.US_ASCII)), uuid);
+        int jpegOffset = file.length - jpeg.length;
+        byte[] prefix = Arrays.copyOf(file, jpegOffset);
+        assertEquals(4, PhotoRating.readWithEmbeddedPreview(prefix, file.length, (offset, length) -> {
+            assertEquals(jpegOffset, offset);
+            assertEquals(jpeg.length, length);
+            return jpeg;
+        }));
+        assertEquals(PhotoRating.UNKNOWN, PhotoRating.readWithEmbeddedPreview(prefix, file.length - 1,
+                (offset, length) -> { throw new AssertionError("Out-of-bounds offset"); }));
+    }
+
+    @Test public void explicitOriginalRatingWinsWithoutRequestingPreview() throws Exception {
+        byte[] rated = jpeg(exif(tiff(0x4746, 0, ByteOrder.LITTLE_ENDIAN)));
+        assertEquals(0, PhotoRating.readWithEmbeddedPreview(rated, rated.length,
+                (offset, length) -> { throw new AssertionError("Original rating is definitive"); }));
+    }
+
+    private void tiffEntry(ByteBuffer buffer, int tag, int value) {
+        buffer.putShort((short) tag).putShort((short) 4).putInt(1).putInt(value);
+    }
+
     @Test public void readsExifIfd0InBothOrdersAndDistinguishesZeroFromMissing() {
         assertEquals(3, PhotoRating.read(jpeg(exif(tiff(0x4746, 3, ByteOrder.LITTLE_ENDIAN)))));
         assertEquals(0, PhotoRating.read(jpeg(exif(tiff(0x4746, 0, ByteOrder.BIG_ENDIAN)))));
