@@ -90,6 +90,11 @@ final class CameraController implements Camera.CameraListener {
 
     private static final long CAMERA_WAIT_SECONDS = 25L;
     private static final long LIVE_POLL_INTERVAL_MS = 2500L;
+    /** Event-capable cameras (Eos, Nikon) get a much longer poll interval because
+     *  ObjectAdded events already push new photos.  Shortening the poll cycle
+     *  prevents the camera from repeatedly entering the &quot;transferring…&quot; state
+     *  while the user is rating photos on the camera body. */
+    private static final long LIVE_POLL_QUIET_MS = 30_000L;
     private static final int LIBRARY_CHUNK = 24;
     private static final int THUMBNAIL_CACHE_MAX = 120;
     private static final int THUMBNAIL_MAX_SIDE = 400;
@@ -253,18 +258,27 @@ final class CameraController implements Camera.CameraListener {
         liveFeedEnabled = enabled;
         ++liveFeedGeneration;
         main.removeCallbacks(livePoll);
-        if (enabled) main.post(livePoll);
+        if (enabled) main.postDelayed(livePoll, hasEventCamera() ? LIVE_POLL_QUIET_MS : LIVE_POLL_INTERVAL_MS);
+    }
+
+    private boolean hasEventCamera() {
+        return camera instanceof com.remoteyourcam.usb.ptp.EosCamera
+                || camera instanceof com.remoteyourcam.usb.ptp.NikonCamera;
     }
 
     /**
      * Live feed poll. Cameras differ wildly in whether they emit ObjectAdded events, so the
      * reliable path is to ask for the handle list periodically and diff it against the cache.
+     * Eos / Nikon cameras receive a quiet poll interval so the user can operate the camera
+     * body (e.g. rate photos) without the poll constantly re-entering the &quot;transferring…&quot;
+     * state.
      */
     private final Runnable livePoll = new Runnable() {
         @Override public void run() {
             if (!liveFeedEnabled || closed || !connected()) return;
+            long next = hasEventCamera() ? LIVE_POLL_QUIET_MS : LIVE_POLL_INTERVAL_MS;
             // Never race an in-flight scan: both would publish the same handles.
-            if (downloadActive || libraryScanning) { main.postDelayed(this, LIVE_POLL_INTERVAL_MS); return; }
+            if (downloadActive || libraryScanning) { main.postDelayed(this, next); return; }
             int poll = liveFeedGeneration;
             submitIo(PRIORITY_LIBRARY, () -> {
                 try {
@@ -283,7 +297,7 @@ final class CameraController implements Camera.CameraListener {
                     Log.w("CameraController", "无法轮询存储卡，将稍后重试", error);
                 } finally {
                     post(() -> {
-                        if (poll == liveFeedGeneration) main.postDelayed(this, LIVE_POLL_INTERVAL_MS);
+                        if (poll == liveFeedGeneration) main.postDelayed(this, next);
                     });
                 }
             });

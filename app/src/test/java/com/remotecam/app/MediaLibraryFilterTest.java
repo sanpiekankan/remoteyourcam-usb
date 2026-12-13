@@ -82,7 +82,8 @@ public class MediaLibraryFilterTest {
         MediaLibraryFilter five = new MediaLibraryFilter(PHOTO, Set.of(), false,
                 MediaLibraryFilter.Star.FIVE, NEWEST);
         assertEquals(List.of(item), five.apply(List.of(item)));
-        assertEquals(List.of(jpeg), five.nextRatingBatch(List.of(item), 4));
+        // previewRating is definitive; no further original reads are needed.
+        assertTrue(five.nextRatingBatch(List.of(item), 4).isEmpty());
         jpeg.photoRating = 0;
         assertEquals(0, item.photoRating());
         assertTrue(five.apply(List.of(item)).isEmpty());

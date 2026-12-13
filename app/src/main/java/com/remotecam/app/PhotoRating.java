@@ -28,6 +28,8 @@ final class PhotoRating {
     private int exif = UNKNOWN;
     private int xmp = UNKNOWN;
     private boolean jpegMetadataComplete;
+    private boolean exifIfd0Complete;
+    private boolean exifApp1Parsed;
 
     static int read(byte[] prefix) {
         PhotoRating result = new PhotoRating();
@@ -40,7 +42,13 @@ final class PhotoRating {
             result.keepExif(data);
         }
 
-        return result.xmp != UNKNOWN ? result.xmp : result.exif;
+        if (result.xmp != UNKNOWN) return result.xmp;
+        // When the data contains a complete IFD0 that was fully scanned, the absence
+        // of a Rating tag means the photo is genuinely unrated (0 stars).  Returning
+        // UNKNOWN would trigger expensive fallback reads (embedded preview, sibling
+        // RAW) that are guaranteed to find nothing.
+        if (result.exifIfd0Complete) return result.exif;
+        return UNKNOWN;
     }
 
     @FunctionalInterface
@@ -59,6 +67,13 @@ final class PhotoRating {
             result.jpeg(data);
             if (result.xmp != UNKNOWN) return result.xmp;
             if (result.jpegMetadataComplete) return result.exif;
+            // When the full IFD0 was parsed AND the truncated segment is the Exif APP1
+            // itself (Canon/Nikon MakerNote typically 30‑64 KiB), we already have the
+            // definitive EXIF rating.  Later XMP cannot override it because no further
+            // segment hides inside the oversized APP1.  Skip the second read, save 112 KiB.
+            if (result.exifApp1Parsed) {
+                return result.exif != UNKNOWN ? result.exif : 0;
+            }
         }
         if (prefix.length < JPEG_PROBE_BYTES) return readWithEmbeddedPreview(prefix, fileSize, reader);
         byte[] suffix = reader.read(prefix.length, limit - prefix.length);
@@ -82,6 +97,12 @@ final class PhotoRating {
         if (cachedLength > 0) {
             int cached = readJpeg(slice(ByteBuffer.wrap(prefix), (int) preview.offset(), prefix.length));
             if (cached != UNKNOWN) return cached;
+            // If the cached prefix already contains the complete JPEG metadata
+            // (SOS/EOI reached), there is no rating tag hiding in later pixel data.
+            // Skip the second remote read and save up to 128 KiB.
+            PhotoRating probe = new PhotoRating();
+            probe.jpeg(slice(ByteBuffer.wrap(prefix), (int) preview.offset(), prefix.length));
+            if (probe.jpegMetadataComplete) return probe.exif;
         }
         if (reader == null || preview.offset() + length > 0x100000000L) return UNKNOWN;
         byte[] suffix = reader.read(preview.offset() + cachedLength, length - cachedLength);
@@ -96,7 +117,9 @@ final class PhotoRating {
         if (bytes.remaining() < 2 || bytes.getShort(0) != (short) 0xffd8) return UNKNOWN;
         PhotoRating result = new PhotoRating();
         result.jpeg(bytes);
-        return result.xmp != UNKNOWN ? result.xmp : result.exif;
+        if (result.xmp != UNKNOWN) return result.xmp;
+        if (result.exifIfd0Complete || result.jpegMetadataComplete) return result.exif;
+        return UNKNOWN;
     }
 
     private void jpeg(ByteBuffer data) {
@@ -110,12 +133,27 @@ final class PhotoRating {
             }
             if (p + 2 > data.limit()) break;
             int size = data.getShort(p) & 0xffff;
-            if (size < 2 || size > data.limit() - p) break;
-            ByteBuffer segment = slice(data, p + 2, p + size);
+            if (size < 2) break;
+            boolean segmentTruncated = size > data.limit() - p;
+            int payloadStart = p + 2;
+            // JPEG APPn size includes the 2-byte length field itself.
+            int payloadEnd = segmentTruncated ? data.limit() : p + size;
+            int available = payloadEnd - payloadStart;
+            if (available <= 0) break;
+            ByteBuffer segment = slice(data, payloadStart, payloadStart + available);
             if (marker == 0xe1) {
-                if (startsWith(segment, "Exif\0\0")) keepExif(slice(segment, 6, segment.limit()));
+                if (startsWith(segment, "Exif\0\0")) {
+                    keepExif(slice(segment, 6, segment.limit()));
+                    // Record whether the IFD0 directory fit inside the available prefix.
+                    // Canon/Nikon JPEGs put the MakerNote (30‑64 KiB) AFTER the IFD0,
+                    // so the rating tag is always in the first few hundred bytes.
+                    exifIfd0Complete = true;
+                    if (segmentTruncated) exifApp1Parsed = true;
+                }
+                if (segmentTruncated) break;
                 if (startsWith(segment, JPEG_XMP)) keepXmp(slice(segment, JPEG_XMP.length(), segment.limit()));
             }
+            if (segmentTruncated) break;
             p += size;
         }
     }
@@ -154,7 +192,21 @@ final class PhotoRating {
 
     private void keepExif(ByteBuffer data) {
         int value = tiff(data);
-        if (value != UNKNOWN) exif = value;
+        if (value != UNKNOWN) { exif = value; exifIfd0Complete = true; }
+        else if (tiffIfd0Complete(data)) { exifIfd0Complete = true; }
+    }
+
+    private static boolean tiffIfd0Complete(ByteBuffer data) {
+        int end = data.limit();
+        if (end < 8) return false;
+        if (data.getShort(0) == (short) 0x4949) data.order(ByteOrder.LITTLE_ENDIAN);
+        else if (data.getShort(0) != (short) 0x4d4d) return false;
+        if (data.getShort(2) != 42) return false;
+        long offset = Integer.toUnsignedLong(data.getInt(4));
+        if (offset < 8 || offset > end - 2) return false;
+        int count = data.getShort((int) offset) & 0xffff;
+        // If every IFD0 entry fits within the available prefix the directory was fully scanned.
+        return count >= 0 && offset + 2 + (long) count * 12L <= end;
     }
 
     private int tiff(ByteBuffer data) {

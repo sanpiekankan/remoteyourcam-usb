@@ -1276,12 +1276,9 @@ public final class MainActivity extends Activity implements CameraController.Obs
             CameraAlbumItem item = libraryItems.get(position);
             CameraMediaEntry cover = item.cover();
             if (cover == null || (cover.thumbnail == null && !failedThumbnailHandles.contains(cover.handle))
-                    || item.photoRating() != PhotoRating.UNKNOWN) continue;
-            for (CameraMediaEntry asset : item.assets) {
-                if (!asset.needsOriginalRating()) continue;
-                requestRatingBatch(List.of(asset));
-                return;
-            }
+                    || !cover.needsOriginalRating()) continue;
+            requestRatingBatch(List.of(cover));
+            return;
         }
     }
 

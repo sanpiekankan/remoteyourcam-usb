@@ -73,6 +73,10 @@ record MediaLibraryFilter(Type type, Set<LocalDate> days, boolean unknownDay, St
         if (!usesRating()) return batch;
         for (CameraAlbumItem item : items) {
             if (item.isVideo() || !matchesTypeAndDate(item)) continue;
+            // When the group already has a definitive rating (from thumbnail or a previous
+            // sibling read) there is no need to request the original data again.
+            int known = item.photoRating();
+            if (known != PhotoRating.UNKNOWN) continue;
             for (CameraMediaEntry asset : item.assets) {
                 if (asset.needsOriginalRating()) {
                     batch.add(asset);
